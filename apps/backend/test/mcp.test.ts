@@ -248,6 +248,37 @@ describe("Points Accelerator MCP", () => {
     } })).body.status).toBe(400);
   });
 
+  it("donates in whole units of the cheaper side and keeps the unconverted currency", async () => {
+    const client = await connect();
+    const { group, first } = await createAccounts(client);
+    const setRate = async (rate: number) => {
+      await ctx.prisma.guildConfig.update({ where: { guildId: "guild-test" }, data: { groupPointsPerCurrencyDonation: rate } });
+      ctx.services.configService.clearCache();
+    };
+    await tool(client, "adjust_balances", { input: {
+      targetGroupIds: [group.id], targetParticipantId: first.id, pointsDelta: 0, currencyDelta: 2000, description: "Seed",
+    } });
+    const donate = (amount: number) => tool(client, "donate_currency", { input: { sourceParticipantId: first.id, groupId: group.id, amount } });
+    const pointsBalance = async () => (await ctx.services.economyService.getLeaderboard("guild-test"))[0]!.pointsBalance;
+    const walletBalance = () => ctx.services.participantCurrencyService.getParticipantBalance(first.id);
+
+    // Currency is the cheaper side: whole currency converts to exact fractional points (0.104, not 0.10400000000000001).
+    await setRate(0.0001);
+    const tooSmall = await donate(0.5);
+    expect(tooSmall.body.status).toBe(400);
+    expect(JSON.stringify(tooSmall.body)).toContain("Donate at least 1 to add 0.0001 group points.");
+    expect(await walletBalance()).toBe(2000);
+    expect((await donate(1040.5)).body.data).toMatchObject({ groupPointsAward: 0.104, currencySpent: 1040, currencyKept: 0.5 });
+    expect(await pointsBalance()).toBe(0.104);
+    expect(await walletBalance()).toBe(960);
+
+    // Points are the cheaper side: only whole points are added.
+    await setRate(10);
+    expect((await donate(0.15)).body.data).toMatchObject({ groupPointsAward: 1, currencySpent: 0.1, currencyKept: 0.05 });
+    expect(await pointsBalance()).toBe(1.104);
+    expect(await walletBalance()).toBe(959.9);
+  });
+
   it("applies destructive resets only when requested and preserves append-only history and audit", async () => {
     const client = await connect();
     const { group, first } = await createAccounts(client);

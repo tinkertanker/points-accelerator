@@ -145,7 +145,9 @@ export default function GuidePanel() {
               <p>
                 Students can convert personal currency into group points using <code>/donate</code>. The conversion rate
                 is set in <strong>Settings → Economy shape</strong> (e.g. 1 currency = 10 points). This is a one-way
-                conversion — points cannot be turned back into currency.
+                conversion — points cannot be turned back into currency. Donations convert in whole units of the cheaper
+                side (whole points when 1 currency buys several points, whole currency otherwise); any leftover stays in
+                the student&rsquo;s wallet.
               </p>
 
               <h3>How balances flow</h3>

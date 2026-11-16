@@ -32,6 +32,7 @@ import type { AppEnv } from "../config/env.js";
 import { resolveCapabilities, type ResolvedCapabilities } from "../domain/permissions.js";
 import type { GuardedActivity } from "../services/channel-guard-service.js";
 import type { AppServices } from "../services/app-services.js";
+import { convertDonation } from "../services/economy-service.js";
 import type { StorageService } from "../services/storage-service.js";
 import { AppError } from "../utils/app-error.js";
 import { decimalToNumber } from "../utils/decimal.js";
@@ -3473,7 +3474,7 @@ export class BotRuntime {
       const nonPositivePayout = payouts.find((payout) => payout.currency <= 0);
       if (nonPositivePayout) {
         throw new AppError(
-          `Winner ${nonPositivePayout.rank} would receive ${nonPositivePayout.currency} currency. Reduce the quantum or raise the starting amount.`,
+          `Winner ${nonPositivePayout.rank} would receive ${this.formatNumber(nonPositivePayout.currency)} currency. Reduce the quantum or raise the starting amount.`,
           400,
         );
       }
@@ -4194,19 +4195,31 @@ export class BotRuntime {
           config,
         });
         if (!donateGuardOk) return;
+        const conversionRate = config.groupPointsPerCurrencyDonation.toNumber();
+        const conversion = convertDonation(amount, conversionRate);
+        if (conversion.groupPoints <= 0) {
+          throw new AppError(
+            `Donate at least ${this.formatCurrencyAmount(conversion.minimumAmount, config)} to add ${this.formatPointsAmount(conversion.minimumPoints, config)}.`,
+            400,
+          );
+        }
         const donation = await this.services.economyService.donateParticipantCurrencyToGroupPoints({
           guildId,
           actor,
           participantId: sourceParticipant.id,
           groupId: group.id,
           amount,
-          conversionRate: config.groupPointsPerCurrencyDonation.toNumber(),
-          description: `${interaction.user.username} donated ${this.formatCurrencyAmount(amount, config)} to ${group.displayName}`,
+          conversionRate,
+          description: `${interaction.user.username} donated ${this.formatCurrencyAmount(conversion.currencySpent, config)} to ${group.displayName}`,
         });
         const sourceLabel = this.formatUserReference(interaction.user.id, member?.displayName ?? interaction.user.username);
         const groupLabel = this.formatGroupReference(group);
+        const leftover =
+          donation.currencyKept > 0
+            ? ` The other ${this.formatCurrencyAmount(donation.currencyKept, config)} stayed in their wallet.`
+            : "";
         await interaction.reply(
-          `${sourceLabel} donated ${this.formatCurrencyAmount(amount, config)} to ${groupLabel}, adding ${this.formatPointsAmount(donation.groupPointsAward, config)}.`,
+          `${sourceLabel} donated ${this.formatCurrencyAmount(donation.currencySpent, config)} to ${groupLabel}, adding ${this.formatPointsAmount(donation.groupPointsAward, config)}.${leftover}`,
         );
         return;
       }
@@ -5256,12 +5269,17 @@ export class BotRuntime {
       .addFields(fields);
   }
 
+  // Ledger amounts are stored to 6 decimal places; rounding there hides float artefacts such as 0.1 * 3.
+  private formatNumber(value: number) {
+    return `${Number(value.toFixed(6))}`;
+  }
+
   private formatSignedNumber(value: number) {
-    return `${value >= 0 ? "+" : ""}${value}`;
+    return `${value >= 0 ? "+" : ""}${this.formatNumber(value)}`;
   }
 
   private formatNamedAmount(amount: number | string, label: string, symbol: string) {
-    return `${amount} ${label} ${symbol}`;
+    return `${typeof amount === "number" ? this.formatNumber(amount) : amount} ${label} ${symbol}`;
   }
 
   private formatPointsAmount(amount: number | string, config: GuildConfig) {

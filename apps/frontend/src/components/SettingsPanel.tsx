@@ -301,7 +301,8 @@ export default function SettingsPanel({
               Group points per donated currency
               <input
                 type="number"
-                min="1"
+                min="0.000001"
+                step="0.000001"
                 value={settingsDraft.groupPointsPerCurrencyDonation}
                 onChange={(event) =>
                   onSettingsChange({

@@ -67,7 +67,7 @@ function createRuntimeFixture() {
       rewardPassiveMessage: vi.fn().mockResolvedValue({ id: "entry-1" }),
       getGroupBalance: vi.fn().mockResolvedValue({ pointsBalance: 12, currencyBalance: 0 }),
       awardGroups: vi.fn().mockResolvedValue({ id: "ledger-1" }),
-      donateParticipantCurrencyToGroupPoints: vi.fn().mockResolvedValue({ groupPointsAward: 20 }),
+      donateParticipantCurrencyToGroupPoints: vi.fn().mockResolvedValue({ groupPointsAward: 30, currencySpent: 3, currencyKept: 0 }),
     },
     goFundMeService: {
       setActiveCampaign: vi.fn().mockResolvedValue({
@@ -1217,7 +1217,55 @@ describe("bot runtime", () => {
       },
     });
 
-    expect(reply).toHaveBeenCalledWith("<@user-1> donated 3 bananas 💲 to <@&group-role>, adding 20 blorgshj 🏅.");
+    expect(reply).toHaveBeenCalledWith("<@user-1> donated 3 bananas 💲 to <@&group-role>, adding 30 blorgshj 🏅.");
+  });
+
+  it("converts /donate at fractional rates into exact points for whole currency", async () => {
+    const { runtime, services } = createRuntimeFixture();
+    services.configService.getOrCreate.mockResolvedValue({
+      ...(await services.configService.getOrCreate()),
+      groupPointsPerCurrencyDonation: { toNumber: () => 0.0001 },
+    });
+    services.economyService.donateParticipantCurrencyToGroupPoints.mockResolvedValue({
+      groupPointsAward: 0.104,
+      currencySpent: 1040,
+      currencyKept: 0.5,
+    });
+    const donate = async (amount: number) => {
+      const reply = vi.fn().mockResolvedValue(undefined);
+      await (runtime as any).handleCommand({
+        guildId: "guild-test",
+        commandName: "donate",
+        guild: {
+          members: {
+            fetch: vi.fn().mockResolvedValue({
+              displayName: "Alice Jones",
+              roles: { cache: new Map([["group-role", { id: "group-role", rawPosition: 1 }]]) },
+              permissions: { has: vi.fn().mockReturnValue(false) },
+            }),
+          },
+        },
+        options: { getNumber: vi.fn((name: string) => (name === "amount" ? amount : null)) },
+        reply,
+        user: { id: "user-1", username: "alice-user" },
+      });
+      return reply;
+    };
+
+    await expect(donate(0.5)).rejects.toThrow("Donate at least 1 bananas 💲 to add 0.0001 blorgshj 🏅.");
+    expect(services.economyService.donateParticipantCurrencyToGroupPoints).not.toHaveBeenCalled();
+
+    const reply = await donate(1040.5);
+    expect(services.economyService.donateParticipantCurrencyToGroupPoints).toHaveBeenCalledWith(
+      expect.objectContaining({
+        amount: 1040.5,
+        conversionRate: 0.0001,
+        description: "alice-user donated 1040 bananas 💲 to Gryffindor",
+      }),
+    );
+    expect(reply).toHaveBeenCalledWith(
+      "<@user-1> donated 1040 bananas 💲 to <@&group-role>, adding 0.104 blorgshj 🏅. The other 0.5 bananas 💲 stayed in their wallet.",
+    );
   });
 
   it("lets admins set the active GoFundMe goal", async () => {
@@ -2931,9 +2979,10 @@ describe("bot runtime", () => {
   it("shows the group leaderboard in an embed card", async () => {
     const { runtime, services } = createRuntimeFixture();
     services.economyService.getLeaderboard.mockResolvedValue([
-      { id: "group-1", displayName: "Gryffindor", pointsBalance: 12 },
-      { id: "group-2", displayName: "Ravenclaw", pointsBalance: 7 },
-      { id: "group-3", displayName: "Hufflepuff", pointsBalance: 6 },
+      // Fractional balances sum to 34.599999999999994 in floating point.
+      { id: "group-1", displayName: "Gryffindor", pointsBalance: 12.3 },
+      { id: "group-2", displayName: "Ravenclaw", pointsBalance: 7.1 },
+      { id: "group-3", displayName: "Hufflepuff", pointsBalance: 6.2 },
       { id: "group-4", displayName: "Slytherin", pointsBalance: 5 },
       { id: "group-5", displayName: "Durmstrang", pointsBalance: 4 },
     ]);
@@ -2987,7 +3036,7 @@ describe("bot runtime", () => {
         }),
         expect.objectContaining({
           name: "Total in play",
-          value: "34 blorgshj 🏅",
+          value: "34.6 blorgshj 🏅",
         }),
       ]),
     );

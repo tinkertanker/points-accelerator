@@ -33,6 +33,30 @@ type LedgerEntryKind =
 
 type PrismaExecutor = PrismaClient | Prisma.TransactionClient;
 
+const LEDGER_DECIMAL_PLACES = 6;
+
+/**
+ * Donations convert in whole units of the cheaper side: whole points when 1 currency buys at least 1 point,
+ * otherwise whole currency (so 1040 currency at 0.0001 adds exactly 0.104 points). Only the currency those
+ * points cost is spent; any remainder stays in the donor's wallet.
+ */
+export function convertDonation(amount: number, conversionRate: number) {
+  const requested = decimal(amount);
+  const rate = decimal(conversionRate);
+  const pointStep = rate.lessThan(1) ? rate : decimal(1);
+  const groupPoints = requested.times(rate).dividedToIntegerBy(pointStep).times(pointStep);
+  const cost = groupPoints.dividedBy(rate).toDecimalPlaces(LEDGER_DECIMAL_PLACES, Prisma.Decimal.ROUND_UP);
+  const currencySpent = cost.greaterThan(requested) ? requested : cost;
+
+  return {
+    groupPoints: groupPoints.toNumber(),
+    currencySpent: currencySpent.toNumber(),
+    currencyKept: requested.minus(currencySpent).toNumber(),
+    minimumAmount: pointStep.dividedBy(rate).toDecimalPlaces(LEDGER_DECIMAL_PLACES, Prisma.Decimal.ROUND_UP).toNumber(),
+    minimumPoints: pointStep.toNumber(),
+  };
+}
+
 export class EconomyService {
   public constructor(
     private readonly prisma: PrismaClient,
@@ -408,6 +432,15 @@ export class EconomyService {
       throw new AppError("Donation conversion rate must be greater than zero.", 400);
     }
 
+    const conversion = convertDonation(params.amount, params.conversionRate);
+    if (conversion.groupPoints <= 0) {
+      throw new AppError(
+        `Donate at least ${conversion.minimumAmount} to add ${conversion.minimumPoints} group points.`,
+        400,
+      );
+    }
+    const { groupPoints: groupPointsAward, currencySpent, currencyKept } = conversion;
+
     return this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
         SELECT id
@@ -430,7 +463,6 @@ export class EconomyService {
         throw new AppError("Participant not found in the target group.", 404);
       }
 
-      const groupPointsAward = params.amount * params.conversionRate;
       const externalRef = `donation:${participant.id}:${Date.now()}`;
 
       const currencyEntry = await this.participantCurrencyService.recordEntry({
@@ -438,7 +470,7 @@ export class EconomyService {
         actor: params.actor,
         type: "DONATION",
         description: params.description ?? "Converted personal currency into group points",
-        splits: [{ participantId: params.participantId, currencyDelta: -params.amount }],
+        splits: [{ participantId: params.participantId, currencyDelta: -currencySpent }],
         systemAction: true,
         executor: tx,
         externalRef,
@@ -447,6 +479,7 @@ export class EconomyService {
           participantId: params.participantId,
           groupId: params.groupId,
           amount: params.amount,
+          currencySpent,
           conversionRate: params.conversionRate,
           groupPointsAward,
         },
@@ -476,6 +509,7 @@ export class EconomyService {
           participantId: params.participantId,
           groupId: params.groupId,
           amount: params.amount,
+          currencySpent,
           conversionRate: params.conversionRate,
           groupPointsAward,
           currencyEntryId: currencyEntry.id,
@@ -487,6 +521,8 @@ export class EconomyService {
         currencyEntry,
         ledgerEntry,
         groupPointsAward,
+        currencySpent,
+        currencyKept,
       };
     });
   }

@@ -82,6 +82,15 @@ describe("SettingsPanel passive channel picker", () => {
     );
   });
 
+  it("accepts fractional donation rates down to the stored 6-decimal precision", () => {
+    renderSettingsPanel({ groupPointsPerCurrencyDonation: 0.0001 });
+    const rateInput = screen.getByLabelText("Group points per donated currency") as HTMLInputElement;
+
+    expect(rateInput.validity.valid).toBe(true);
+    rateInput.value = "0.0000001";
+    expect(rateInput.validity.valid).toBe(false);
+  });
+
   it("shows the empty-list meaning for allowed and denied passive channels", () => {
     renderSettingsPanel();
 
