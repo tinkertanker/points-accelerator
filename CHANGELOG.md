@@ -8,6 +8,19 @@ the configured announcements channel. Entries follow
 The bot reads the version from `apps/backend/package.json` on startup,
 finds the matching entry here, and announces it once per version.
 
+## [0.12.1] - 2026-11-16
+
+### Changed
+- `/donate` now converts in whole units of the cheaper side. When 1 currency is worth less than 1 point, any whole amount of currency converts exactly, so 1040 currency at a rate of 0.0001 adds 0.104 points. Otherwise only whole points are added. Leftover currency stays in the donor's wallet, and donations too small to convert are refused without charging anything.
+- The dashboard's donation rate setting now accepts fractional rates down to 0.000001.
+- Reaction reward rules can leave the maximum payout blank for no cap, and the cap now works for deductions as well as awards.
+
+### Fixed
+- Donation messages no longer show floating-point noise such as 0.10400000000000001, and bot totals and payouts are rounded to 6 decimal places.
+- `/sell` and `/buy group` respond before slower Discord lookups, so they no longer fail with "The application did not respond".
+- Store listings are only posted to channels in the same server, checked against Discord at the moment of posting.
+- Custom logos and favicons are readable again on self-hosted dashboard installs.
+
 ## [0.12.0] - 2026-11-01
 
 ### Added
