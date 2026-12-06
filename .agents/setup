@@ -28,27 +28,6 @@ fi
 node --version
 npm --version
 
-echo '[orb setup] PostgreSQL 15 and Chromium system dependencies'
-# Debian 12 packages from `playwright install-deps --dry-run chromium`.
-packages=(
-  postgresql-15 libasound2 libatk-bridge2.0-0 libatk1.0-0 libatspi2.0-0
-  libcairo2 libcups2 libdbus-1-3 libdrm2 libgbm1 libglib2.0-0 libnspr4 libnss3
-  libpango-1.0-0 libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6
-  libxfixes3 libxkbcommon0 libxrandr2 xvfb fonts-noto-color-emoji fonts-unifont
-  libfontconfig1 libfreetype6 xfonts-scalable fonts-liberation fonts-ipafont-gothic
-  fonts-wqy-zenhei fonts-tlwg-loma-otf fonts-freefont-ttf
-)
-missing=()
-for package in "${packages[@]}"; do
-  if ! dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -qx 'install ok installed'; then
-    missing+=("$package")
-  fi
-done
-if (( ${#missing[@]} )); then
-  time sudo apt-get update
-  time sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${missing[@]}"
-fi
-
 echo '[orb setup] Locked workspace dependencies and Prisma client'
 # Warm npm ci takes ~15s and replaces all packages; npm install rewrites the lockfile.
 # Keep the successful-install marker inside node_modules so removing it forces repair.
@@ -65,6 +44,27 @@ else
   echo '[orb setup] Reusing installed workspace dependencies'
   # The schema can change independently of the package lockfile.
   time npm --workspace apps/backend run prisma:generate
+fi
+
+echo '[orb setup] PostgreSQL and Chromium system dependencies'
+# The distro default PostgreSQL (15 on Debian 12, 17 on Debian 13) provides the
+# test binaries; Playwright names the Chromium libraries for this release.
+playwright_deps=$(npx --no-install playwright install-deps --dry-run chromium \
+  | sed -n 's/.*--no-install-recommends \([^"]*\)".*/\1/p')
+if [[ -z "$playwright_deps" ]]; then
+  echo 'Could not read Chromium dependencies from playwright install-deps --dry-run' >&2
+  exit 1
+fi
+read -ra packages <<< "postgresql $playwright_deps"
+missing=()
+for package in "${packages[@]}"; do
+  if ! dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -qx 'install ok installed'; then
+    missing+=("$package")
+  fi
+done
+if (( ${#missing[@]} )); then
+  time sudo apt-get update
+  time sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${missing[@]}"
 fi
 
 echo '[orb setup] Playwright Chromium (reuses downloaded browser revisions)'

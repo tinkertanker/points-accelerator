@@ -50,7 +50,8 @@ The design preview uses bundled sample data. For a dashboard connected to a back
 
 ## Amp orbs
 
-`.agents/setup` prepares Node.js 22 (matching CI), PostgreSQL 15 test binaries,
+`.agents/setup` prepares Node.js 22 (matching CI), the Debian release's default
+PostgreSQL test binaries (15 on Debian 12, 17 on Debian 13),
 locked npm workspace dependencies, the Prisma client, and Playwright Chromium.
 Amp snapshots these dependencies for reuse. On a stale snapshot, setup checks
 installed system packages and only runs `npm ci` when the lockfile, workspace
