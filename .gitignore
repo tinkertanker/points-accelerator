@@ -12,6 +12,7 @@ test-results/
 apps/backend/prisma/dev.db*
 apps/backend/.tmp/
 apps/frontend/.tmp/
+data/postgres/
 .claude/
 output/
 .amp/portals/

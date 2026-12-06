@@ -12,6 +12,7 @@ Set these in your `.env` file before deploying:
 - `APP_DOMAIN`
 - `DISCORD_OAUTH_REDIRECT_URI` if your OAuth callback does not live at `${APP_PUBLIC_URL}/api/auth/discord/callback`
 - `POSTGRES_VOLUME_NAME` if you need to keep using a legacy Docker volume name during a rename cutover
+- `POSTGRES_DATA` to keep Postgres data in a host directory such as `./data/postgres` instead of the Docker volume (the production server uses this)
 
 Optional / single-guild legacy:
 
