@@ -518,6 +518,23 @@ describe("EconomyResetService.moduloBalances", () => {
     expect(await getGroupBalance(group.id)).toEqual({ points: 345, currency: 890 });
   });
 
+  it("preserves the remainder one micro-point below a large multiple", async () => {
+    const group = await seedGroup("alpha", "role-alpha");
+    for (const pointsDelta of [100_000_000_000, -0.000001]) {
+      await recordGroupEntry({ type: "MANUAL_AWARD", groupId: group.id, pointsDelta, currencyDelta: 0, createdAt: new Date() });
+    }
+    const result = await ctx.services.economyResetService.moduloBalances({
+      guildId: GUILD_ID,
+      actor: { userId: "admin-1", username: "Admin" },
+      modulus: 1_000,
+      applyToGroupPoints: true,
+      dryRun: false,
+    });
+
+    expect((await getGroupBalance(group.id)).points).toBe(999.999999);
+    expect(result.groupImpact[0]?.pointsAfter).toBe(999.999999);
+  });
+
   it("rejects when modulus is invalid", async () => {
     await expect(
       ctx.services.economyResetService.moduloBalances({

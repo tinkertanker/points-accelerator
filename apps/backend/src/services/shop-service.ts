@@ -641,7 +641,7 @@ export class ShopService {
           type: "CORRECTION",
           description: `Refund: group purchase ${redemption.shopItem.name} (cancelled redemption ${redemption.id})`,
           targetGroupIds: [redemption.groupId],
-          pointsDelta: totalCost,
+          pointsDelta: redemption.totalCost,
           currencyDelta: 0,
           systemAction: true,
           executor: tx,
@@ -852,9 +852,13 @@ export class ShopService {
       throw new AppError("Only group shop items can be approved through group purchases.", 409);
     }
 
-    const totalCost = decimalToNumber(params.redemption.totalCost);
+    const totalCost = params.redemption.totalCost;
+    // Different items spend the same balance. Keep the redemption's foreign-key lock compatible.
+    await params.tx.$queryRaw(Prisma.sql`
+      SELECT id FROM "Group" WHERE id = ${params.redemption.groupId} FOR NO KEY UPDATE
+    `);
     const groupBalance = await this.getGroupPointsBalance(params.tx, params.redemption.groupId);
-    if (groupBalance < totalCost) {
+    if (groupBalance.lessThan(totalCost)) {
       return {
         redemption: {
           ...params.redemption,
@@ -877,7 +881,7 @@ export class ShopService {
       type: "SHOP_REDEMPTION",
       description: `Group shop redemption: ${item.name}`,
       targetGroupIds: [params.redemption.groupId],
-      pointsDelta: -totalCost,
+      pointsDelta: totalCost.negated(),
       currencyDelta: 0,
       systemAction: true,
       executor: params.tx,
@@ -951,7 +955,7 @@ export class ShopService {
       },
     });
 
-    return decimalToNumber(grouped[0]?._sum.pointsDelta);
+    return grouped[0]?._sum.pointsDelta ?? decimal(0);
   }
 
   private async getParticipantCurrencyBalances(tx: Prisma.TransactionClient, participantIds: string[]) {
@@ -1004,7 +1008,7 @@ export class ShopService {
       FROM "ShopItem"
       WHERE "guildId" = ${guildId}
         AND id = ${shopItemId}
-      FOR UPDATE
+      FOR NO KEY UPDATE
     `);
 
     if (lockedItems.length === 0) {

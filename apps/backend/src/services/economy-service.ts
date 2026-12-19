@@ -42,11 +42,12 @@ const LEDGER_DECIMAL_PLACES = 6;
  */
 export function convertDonation(amount: number, conversionRate: number) {
   const requested = decimal(amount);
+  // Only count currency the six-place wallet can actually debit.
+  const spendable = requested.toDecimalPlaces(LEDGER_DECIMAL_PLACES, Prisma.Decimal.ROUND_DOWN);
   const rate = decimal(conversionRate);
   const pointStep = rate.lessThan(1) ? rate : decimal(1);
-  const groupPoints = requested.times(rate).dividedToIntegerBy(pointStep).times(pointStep);
-  const cost = groupPoints.dividedBy(rate).toDecimalPlaces(LEDGER_DECIMAL_PLACES, Prisma.Decimal.ROUND_UP);
-  const currencySpent = cost.greaterThan(requested) ? requested : cost;
+  const groupPoints = spendable.times(rate).dividedToIntegerBy(pointStep).times(pointStep);
+  const currencySpent = groupPoints.dividedBy(rate).toDecimalPlaces(LEDGER_DECIMAL_PLACES, Prisma.Decimal.ROUND_UP);
 
   return {
     groupPoints: groupPoints.toNumber(),
@@ -71,7 +72,7 @@ export class EconomyService {
     guildId: string;
     actor: Actor;
     targetGroupIds: string[];
-    pointsDelta: number;
+    pointsDelta: number | Prisma.Decimal;
     currencyDelta: number;
     description: string;
     type?: LedgerEntryKind;
@@ -85,7 +86,8 @@ export class EconomyService {
     }
 
     const executor = params.executor ?? this.prisma;
-    const isDeduction = params.pointsDelta < 0 || params.currencyDelta < 0;
+    const pointsDelta = decimal(params.pointsDelta);
+    const isDeduction = pointsDelta.lessThan(0) || params.currencyDelta < 0;
 
     if (!params.systemAction) {
       const actorCapabilities = await this.roleCapabilityService.listForRoleIds(params.guildId, params.actor.roleIds);
@@ -143,7 +145,7 @@ export class EconomyService {
         splits: {
           create: params.targetGroupIds.map((groupId) => ({
             groupId,
-            pointsDelta: decimal(params.pointsDelta),
+            pointsDelta,
             currencyDelta: decimal(params.currencyDelta),
           })),
         },
@@ -163,7 +165,7 @@ export class EconomyService {
       payload: {
         type: entry.type,
         targetGroupIds: params.targetGroupIds,
-        pointsDelta: params.pointsDelta,
+        pointsDelta: pointsDelta.toNumber(),
         currencyDelta: params.currencyDelta,
         externalRef: params.externalRef,
       },
