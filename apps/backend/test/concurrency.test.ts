@@ -132,6 +132,76 @@ describe("economy concurrency", () => {
     expect((balances[firstTarget.id]?.currencyBalance ?? 0) + (balances[secondTarget.id]?.currencyBalance ?? 0)).toBe(7);
   });
 
+  it.each(["same", "different"])("funds only one concurrent order for %s items when one micro-point short", async (kind) => {
+    const group = await createGroup("Alpha", "role-alpha");
+    const participant = await createParticipant(group.id, "user-1", "S001");
+    const createItem = (name: string) => ctx.services.shopService.upsert(ctx.env.GUILD_ID, {
+      name,
+      description: "Group reward",
+      audience: "GROUP",
+      cost: 10_000_000.000001,
+      stock: null,
+      enabled: true,
+    });
+    // Each order costs exactly 100010000000.010001 points.
+    await seedGroupPoints(group.id, 200_020_000_000);
+    await seedGroupPoints(group.id, 0.020001);
+    const first = await createItem("Bulk prize A");
+    const second = kind === "same" ? first : await createItem("Bulk prize B");
+    const buy = (shopItemId: string) => ctx.services.shopService.redeem({
+      guildId: ctx.env.GUILD_ID,
+      participantId: participant.id,
+      shopItemId,
+      requestedByUserId: "user-1",
+      quantity: 10_001,
+      purchaseMode: "GROUP",
+      groupMemberCount: 1,
+    });
+    const orders = await Promise.all([buy(first.id), buy(second.id)]);
+    expect(orders.map((order) => order.status).sort()).toEqual(["AWAITING_APPROVAL", "PENDING"]);
+    const balance = async () => (await ctx.prisma.ledgerSplit.aggregate({
+      where: { groupId: group.id },
+      _sum: { pointsDelta: true },
+    }))._sum.pointsDelta?.toString();
+    expect(await balance()).toBe("100010000000.01");
+    await ctx.services.shopService.updateRedemptionStatus({
+      guildId: ctx.env.GUILD_ID,
+      redemptionId: orders.find((order) => order.status === "PENDING")!.id,
+      status: "CANCELED",
+      actorUserId: "admin",
+    });
+    expect(await balance()).toBe("200020000000.020001");
+  });
+
+  it("refunds the actual debit for a purchase funded before exact decimal charges", async () => {
+    const group = await createGroup("Alpha", "role-alpha");
+    const guildId = ctx.env.GUILD_ID;
+    const item = await ctx.services.shopService.upsert(guildId, {
+      name: "Bulk prize", description: "Group reward", audience: "GROUP",
+      cost: 10_000_000.000001, stock: null, enabled: true,
+    });
+    await seedGroupPoints(group.id, 100_010_000_000.01);
+    const debit = await ctx.services.economyService.awardGroups({
+      guildId, actor: { roleIds: [] }, targetGroupIds: [group.id], systemAction: true,
+      type: "SHOP_REDEMPTION", description: "Historical purchase",
+      pointsDelta: -100_010_000_000.01, currencyDelta: 0,
+    });
+    const order = await ctx.prisma.shopRedemption.create({
+      data: {
+        guildId, groupId: group.id, shopItemId: item.id, requestedByUserId: "user-1",
+        purchaseMode: "GROUP", quantity: 10_001, ledgerEntryId: debit.id,
+        totalCost: decimal("100010000000.010001"), status: "PENDING",
+      },
+    });
+    await ctx.services.shopService.updateRedemptionStatus({
+      guildId, redemptionId: order.id, status: "CANCELED", actorUserId: "admin",
+    });
+    const balance = await ctx.prisma.ledgerSplit.aggregate({
+      where: { groupId: group.id }, _sum: { pointsDelta: true },
+    });
+    expect(balance._sum.pointsDelta?.toString()).toBe("100010000000.01");
+  });
+
   it("keeps redemptions inside stock and group point limits under concurrency", async () => {
     const group = await createGroup("Alpha", "role-alpha");
     const firstParticipant = await createParticipant(group.id, "user-1", "S001");

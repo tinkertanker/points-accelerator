@@ -481,12 +481,9 @@ export class EconomyResetService {
           _sum: { currencyDelta: true },
           where: { participant: { guildId: params.guildId } },
         });
-        const positive = grouped
-          .map((row) => ({ id: row.participantId, balance: decimalToNumber(row._sum.currencyDelta) }))
-          .filter((row) => row.balance > 0);
-        const trimmed = positive
-          .map((row) => ({ id: row.id, before: row.balance, after: row.balance % params.modulus }))
-          .filter((row) => row.before !== row.after);
+        const trimmed = grouped
+          .map((row) => ({ id: row.participantId, ...moduloImpact(row._sum.currencyDelta, params.modulus) }))
+          .filter((row) => row.delta !== 0);
         if (trimmed.length > 0) {
           const participants = await tx.participant.findMany({
             where: { id: { in: trimmed.map((row) => row.id) } },
@@ -496,14 +493,13 @@ export class EconomyResetService {
           for (const row of trimmed) {
             const participant = participantById.get(row.id);
             if (!participant) continue;
-            const delta = row.after - row.before;
-            participantSplits.push({ participantId: row.id, currencyDelta: delta });
+            participantSplits.push({ participantId: row.id, currencyDelta: row.delta });
             participantImpact.push({
               participantId: row.id,
               discordUserId: participant.discordUserId,
               discordUsername: participant.discordUsername,
               balanceBefore: row.before,
-              delta,
+              delta: row.delta,
               balanceAfter: row.after,
             });
           }
@@ -525,29 +521,19 @@ export class EconomyResetService {
         for (const row of grouped) {
           const group = groupById.get(row.groupId);
           if (!group) continue;
-          const pointsBefore = decimalToNumber(row._sum.pointsDelta);
-          const currencyBefore = decimalToNumber(row._sum.currencyDelta);
-          let pointsDelta = 0;
-          let currencyDelta = 0;
-          if (params.applyToGroupPoints && pointsBefore > 0) {
-            const after = pointsBefore % params.modulus;
-            if (after !== pointsBefore) pointsDelta = after - pointsBefore;
-          }
-          if (params.applyToGroupCurrency && currencyBefore > 0) {
-            const after = currencyBefore % params.modulus;
-            if (after !== currencyBefore) currencyDelta = after - currencyBefore;
-          }
-          if (pointsDelta === 0 && currencyDelta === 0) continue;
-          groupSplits.push({ groupId: row.groupId, pointsDelta, currencyDelta });
+          const points = moduloImpact(row._sum.pointsDelta, params.applyToGroupPoints ? params.modulus : undefined);
+          const currency = moduloImpact(row._sum.currencyDelta, params.applyToGroupCurrency ? params.modulus : undefined);
+          if (points.delta === 0 && currency.delta === 0) continue;
+          groupSplits.push({ groupId: row.groupId, pointsDelta: points.delta, currencyDelta: currency.delta });
           groupImpact.push({
             groupId: row.groupId,
             displayName: group.displayName,
-            pointsBefore,
-            pointsDelta,
-            pointsAfter: pointsBefore + pointsDelta,
-            currencyBefore,
-            currencyDelta,
-            currencyAfter: currencyBefore + currencyDelta,
+            pointsBefore: points.before,
+            pointsDelta: points.delta,
+            pointsAfter: points.after,
+            currencyBefore: currency.before,
+            currencyDelta: currency.delta,
+            currencyAfter: currency.after,
           });
         }
       }
@@ -1017,6 +1003,13 @@ function mergeGroupSplits(
   return Array.from(merged, ([groupId, deltas]) => ({ groupId, ...deltas })).filter(
     (row) => row.pointsDelta !== 0 || row.currencyDelta !== 0,
   );
+}
+
+function moduloImpact(balance: Prisma.Decimal | null, modulus?: number) {
+  // Converting a large balance to number first can round it up to the next multiple.
+  const before = balance ?? decimal(0);
+  const after = modulus !== undefined && before.isPositive() ? before.mod(modulus) : before;
+  return { before: before.toNumber(), after: after.toNumber(), delta: after.minus(before).toNumber() };
 }
 
 function chunkSigned(value: number): number[] {

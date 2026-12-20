@@ -277,6 +277,21 @@ describe("Points Accelerator MCP", () => {
     expect((await donate(0.15)).body.data).toMatchObject({ groupPointsAward: 1, currencySpent: 0.1, currencyKept: 0.05 });
     expect(await pointsBalance()).toBe(1.104);
     expect(await walletBalance()).toBe(959.9);
+
+    // A fraction of the smallest wallet unit cannot fund a point.
+    await setRate(2_500_000);
+    const belowMinimum = await donate(0.0000004);
+    expect([belowMinimum.body.status, await pointsBalance(), await walletBalance()]).toEqual([400, 1.104, 959.9]);
+    expect((await donate(0.000001)).body.data).toMatchObject({ groupPointsAward: 2, currencySpent: 0.000001 });
+    expect(await pointsBalance()).toBe(3.104);
+    expect(await walletBalance()).toBe(959.899999);
+
+    // The exact product is just below a whole point, even though 20-digit arithmetic rounds up.
+    await setRate(200_000_004_000.004);
+    expect((await donate(0.999999)).body.data).toMatchObject({
+      groupPointsAward: 199_999_803_999, currencySpent: 0.999999, currencyKept: 0,
+    });
+    expect(await walletBalance()).toBe(958.9);
   });
 
   it("applies destructive resets only when requested and preserves append-only history and audit", async () => {
