@@ -34,6 +34,8 @@ type LedgerEntryKind =
 type PrismaExecutor = PrismaClient | Prisma.TransactionClient;
 
 const LEDGER_DECIMAL_PLACES = 6;
+// Preserve all digits when multiplying two Decimal(18, 6) values before rounding to whole units.
+const DonationDecimal = Prisma.Decimal.clone({ precision: 36 });
 
 /**
  * Donations convert in whole units of the cheaper side: whole points when 1 currency buys at least 1 point,
@@ -41,11 +43,11 @@ const LEDGER_DECIMAL_PLACES = 6;
  * points cost is spent; any remainder stays in the donor's wallet.
  */
 export function convertDonation(amount: number, conversionRate: number) {
-  const requested = decimal(amount);
+  const requested = new DonationDecimal(amount);
   // Only count currency the six-place wallet can actually debit.
   const spendable = requested.toDecimalPlaces(LEDGER_DECIMAL_PLACES, Prisma.Decimal.ROUND_DOWN);
-  const rate = decimal(conversionRate);
-  const pointStep = rate.lessThan(1) ? rate : decimal(1);
+  const rate = new DonationDecimal(conversionRate);
+  const pointStep = rate.lessThan(1) ? rate : new DonationDecimal(1);
   const groupPoints = spendable.times(rate).dividedToIntegerBy(pointStep).times(pointStep);
   const currencySpent = groupPoints.dividedBy(rate).toDecimalPlaces(LEDGER_DECIMAL_PLACES, Prisma.Decimal.ROUND_UP);
 
