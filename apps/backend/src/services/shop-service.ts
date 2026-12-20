@@ -631,6 +631,13 @@ export class ShopService {
           },
         });
       } else {
+        // Older purchases rounded the debit through Number. Reverse what was actually paid.
+        const debit = redemption.ledgerEntryId
+          ? await tx.ledgerSplit.findFirstOrThrow({
+              where: { entryId: redemption.ledgerEntryId, groupId: redemption.groupId },
+              select: { pointsDelta: true },
+            })
+          : null;
         await this.economyService.awardGroups({
           guildId: params.guildId,
           actor: {
@@ -641,7 +648,7 @@ export class ShopService {
           type: "CORRECTION",
           description: `Refund: group purchase ${redemption.shopItem.name} (cancelled redemption ${redemption.id})`,
           targetGroupIds: [redemption.groupId],
-          pointsDelta: redemption.totalCost,
+          pointsDelta: debit ? debit.pointsDelta.negated() : totalCost,
           currencyDelta: 0,
           systemAction: true,
           executor: tx,
