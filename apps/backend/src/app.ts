@@ -462,9 +462,17 @@ export function createApp(params: {
     return session;
   };
 
-  const touchSession = (sessionId: string, record: SessionRecord) => {
+  // Callers read the session before awaiting, so apply changes to the record as
+  // it is now: a logout or guild switch that landed meanwhile must not be undone.
+  const touchSession = (sessionId: string, changes: Pick<Partial<SessionRecord>, "activeGuildId"> = {}) => {
+    const current = getSessionRecord(sessionId);
+    if (!current) {
+      return;
+    }
+
     dashboardSessions.set(sessionId, {
-      ...record,
+      ...current,
+      ...changes,
       expiresAt: Date.now() + SESSION_TTL_MS,
     });
   };
@@ -548,7 +556,7 @@ export function createApp(params: {
       mentorRoleIds: settings.mentorRoleIds,
     });
 
-    touchSession(sessionId!, session);
+    touchSession(sessionId!);
 
     return {
       ...member,
@@ -999,13 +1007,13 @@ export function createApp(params: {
     // resolve a stale guild and surfacing a 503.
     const accessibleGuildIds = new Set(availableGuilds.map((guild) => guild.guildId));
     if (stored.activeGuildId && !accessibleGuildIds.has(stored.activeGuildId)) {
-      touchSession(sessionId!, { ...stored, activeGuildId: null });
+      touchSession(sessionId!, { activeGuildId: null });
     }
 
     // Auto-select if exactly one guild matches and none is selected.
     const refreshed = getSessionRecord(sessionId);
     if (refreshed && !refreshed.activeGuildId && availableGuilds.length === 1) {
-      touchSession(sessionId!, { ...refreshed, activeGuildId: availableGuilds[0]!.guildId });
+      touchSession(sessionId!, { activeGuildId: availableGuilds[0]!.guildId });
     }
 
     const current = getSessionRecord(sessionId);
@@ -1069,7 +1077,7 @@ export function createApp(params: {
       throw new AppError("You don't have access to that server.", 403);
     }
 
-    touchSession(sessionId!, { ...stored, activeGuildId: payload.guildId });
+    touchSession(sessionId!, { activeGuildId: payload.guildId });
     return { activeGuildId: payload.guildId };
   });
 
@@ -1080,7 +1088,7 @@ export function createApp(params: {
       return { activeGuildId: null };
     }
 
-    touchSession(sessionId!, { ...stored, activeGuildId: null });
+    touchSession(sessionId!, { activeGuildId: null });
     return { activeGuildId: null };
   });
 

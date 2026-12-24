@@ -676,6 +676,40 @@ describe("Discord dashboard auth", () => {
       expect(payload.availableGuilds?.map((guild) => guild.guildId)).toContain(TEST_GUILD_ID);
     });
 
+    it("does not revive a session that logs out while another request is in flight", async () => {
+      const sessionCookie = await startDashboardSession();
+
+      let releaseMemberLookup = () => undefined as void;
+      vi.mocked(botRuntime.getDashboardMember).mockClear().mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            releaseMemberLookup = () => resolve(currentDashboardMember);
+          }),
+      );
+      const inFlight = ctx.app.inject({
+        method: "GET",
+        url: "/api/bootstrap",
+        headers: { cookie: sessionCookie ?? "" },
+      });
+      await vi.waitFor(() => expect(botRuntime.getDashboardMember).toHaveBeenCalled());
+
+      const logoutResponse = await ctx.app.inject({
+        method: "POST",
+        url: "/api/auth/logout",
+        headers: { cookie: sessionCookie ?? "" },
+      });
+      expect(logoutResponse.statusCode).toBeLessThan(300);
+      releaseMemberLookup();
+      await inFlight;
+
+      const sessionResponse = await ctx.app.inject({
+        method: "GET",
+        url: "/api/auth/session",
+        headers: { cookie: sessionCookie ?? "" },
+      });
+      expect(sessionResponse.json()).toMatchObject({ authenticated: false });
+    });
+
     it("reports an empty JSON body as a 4xx rather than masking it as a 500", async () => {
       const sessionCookie = await startDashboardSession();
 
