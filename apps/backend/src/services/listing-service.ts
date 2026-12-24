@@ -29,7 +29,8 @@ export class ListingService {
     description: string;
     quantity?: number | null;
     channelId?: string | null;
-    messageId?: string | null;
+    /** Announces the listing in Discord; runs only after the permission check passes. */
+    post?: () => Promise<{ channelId: string; messageId: string } | null | undefined>;
     /** Explicit override for a live-authorized dashboard administrator. */
     adminAction?: boolean;
   }) {
@@ -37,6 +38,8 @@ export class ListingService {
       const capabilities = await this.roleCapabilityService.listForRoleIds(params.guildId, params.actor.roleIds);
       assertCanSell(resolveCapabilities(capabilities));
     }
+
+    const posted = await params.post?.();
 
     const listing = await this.prisma.marketplaceListing.create({
       data: {
@@ -46,8 +49,8 @@ export class ListingService {
         quantity: params.quantity ?? null,
         createdByUserId: params.actor.userId,
         createdByUsername: params.actor.username,
-        channelId: params.channelId ?? null,
-        messageId: params.messageId ?? null,
+        channelId: posted?.channelId ?? params.channelId ?? null,
+        messageId: posted?.messageId ?? null,
       },
     });
 

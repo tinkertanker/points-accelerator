@@ -79,7 +79,10 @@ describe("points accelerator API", () => {
       method: "PUT", url: "/api/settings", headers,
       payload: { ...settings, listingChannelId: "foreign-channel" },
     });
-    expect(update.statusCode).toBe(200);
+    expect(update.statusCode).toBe(404);
+    expect(update.json().message).toBe("A configured channel is not a text channel in this guild.");
+    // Rows saved before the dashboard check existed can still hold a foreign channel.
+    await ctx.services.configService.update("guild-test", { listingChannelId: "foreign-channel" });
     await ctx.prisma.discordRoleCapability.create({
       data: { guildId: "guild-test", roleId: "seller-role", roleName: "Seller", canSell: true },
     });
@@ -123,6 +126,34 @@ describe("points accelerator API", () => {
     await expect(sell()).rejects.toThrow("Missing Permissions");
     expect(await ctx.prisma.marketplaceListing.count()).toBe(2);
     expect(await ctx.prisma.auditLog.count({ where: { action: "listing.created" } })).toBe(2);
+  });
+
+  it("checks the seller's permission before posting a listing to Discord", async () => {
+    await ctx.services.configService.update("guild-test", { listingChannelId: "local-channel" });
+    const channels = [{ id: "local-channel", name: "market" }];
+    vi.mocked(botRuntime.getTextChannels).mockResolvedValueOnce(channels).mockResolvedValueOnce(channels);
+    vi.mocked(botRuntime.postListing).mockResolvedValueOnce({ channelId: "local-channel", messageId: "message-1" });
+    const createListing = (actorRoleIds: string[]) =>
+      ctx.app.inject({
+        method: "POST",
+        url: "/api/listings",
+        headers: { "x-admin-token": ctx.env.ADMIN_TOKEN },
+        payload: { actorUserId: "seller-1", actorRoleIds, title: "Sticker", description: "Limited run", quantity: 3 },
+      });
+
+    const rejected = await createListing([]);
+
+    expect(rejected.statusCode).toBe(403);
+    expect(botRuntime.postListing).not.toHaveBeenCalled();
+
+    await ctx.prisma.discordRoleCapability.create({
+      data: { guildId: "guild-test", roleId: "seller-role", roleName: "Seller", canSell: true },
+    });
+    const accepted = await createListing(["seller-role"]);
+
+    expect(accepted.statusCode).toBe(200);
+    expect(botRuntime.postListing).toHaveBeenCalledOnce();
+    expect(accepted.json()).toMatchObject({ channelId: "local-channel", messageId: "message-1" });
   });
 
   it("creates settings, groups, and awards with leaderboard output", async () => {

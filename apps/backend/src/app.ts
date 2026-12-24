@@ -1179,6 +1179,24 @@ export function createApp(params: {
 
   app.put("/api/settings", { preHandler: requireAdmin }, async (request) => {
     const input = settingsSchema.parse(request.body);
+    // Discord channel IDs are global: a guild-scoped settings row alone does not
+    // stop the bot posting into another guild through a configured ID. Only
+    // newly chosen channels are checked, so a channel deleted in Discord does
+    // not block saving unrelated settings.
+    const current = await services.configService.getOrCreate(guildIdOf(request));
+    const channelIdsOf = (settings: Record<string, unknown>) =>
+      Object.entries(settings)
+        .filter(([key]) => /ChannelIds?$/.test(key))
+        .flatMap(([, value]) => (typeof value === "string" ? [value] : Array.isArray(value) ? (value as string[]) : []));
+    const currentChannelIds = new Set(channelIdsOf(current));
+    const newChannelIds = channelIdsOf(input).filter((id) => !currentChannelIds.has(id));
+    if (newChannelIds.length) {
+      if (!params.botRuntime) throw new AppError("Live Discord channel verification is unavailable.", 503);
+      const allowed = new Set((await params.botRuntime.getTextChannels(guildIdOf(request))).map((channel) => channel.id));
+      if (newChannelIds.some((id) => !allowed.has(id))) {
+        throw new AppError("A configured channel is not a text channel in this guild.", 404);
+      }
+    }
     const settings = await services.configService.update(guildIdOf(request), input);
     return serialiseSettings(settings);
   });
@@ -1582,15 +1600,7 @@ export function createApp(params: {
         throw new AppError("A configured channel is not a text channel in this guild.", 404);
       }
     }
-    const posted = config.listingChannelId
-      ? await params.botRuntime?.postListing(
-          guildIdOf(request),
-          config.listingChannelId,
-          `New listing from ${payload.actorUsername ?? payload.actorUserId}: **${payload.title}**\n${payload.description}\nQuantity: ${
-            payload.quantity ?? "infinite"
-          }`,
-        )
-      : null;
+    const listingChannelId = config.listingChannelId;
 
     return services.listingService.create({
       guildId: guildIdOf(request),
@@ -1602,8 +1612,17 @@ export function createApp(params: {
       title: payload.title,
       description: payload.description,
       quantity: payload.quantity ?? null,
-      channelId: posted?.channelId ?? config.listingChannelId,
-      messageId: posted?.messageId,
+      channelId: listingChannelId,
+      post: listingChannelId
+        ? () =>
+            params.botRuntime!.postListing(
+              guildIdOf(request),
+              listingChannelId,
+              `New listing from ${payload.actorUsername ?? payload.actorUserId}: **${payload.title}**\n${payload.description}\nQuantity: ${
+                payload.quantity ?? "infinite"
+              }`,
+            )
+        : undefined,
       adminAction: mcpAdminRequests.has(request),
     });
   });
@@ -2049,18 +2068,6 @@ export function createApp(params: {
     if (!tool) throw new AppError("Unknown MCP tool.", 400);
     const args = tool.schema.parse(payload.arguments) as { id?: string; input?: unknown; query?: Record<string, unknown> };
     const session = sessionFor(request);
-    // Discord channel IDs are global: a guild-scoped settings row alone does not
-    // prevent the bot from posting into another guild through a configured ID.
-    const channelIds = tool.name === "update_settings"
-      ? Object.entries(args.input as Record<string, unknown>)
-          .filter(([key]) => /ChannelIds?$/.test(key))
-          .flatMap(([, value]) => typeof value === "string" ? [value] : Array.isArray(value) ? value as string[] : [])
-      : [];
-    if (channelIds.length) {
-      if (!params.botRuntime) throw new AppError("Live Discord channel verification is unavailable.", 503);
-      const allowed = new Set((await params.botRuntime.getTextChannels(session.activeGuildId)).map((channel) => channel.id));
-      if (channelIds.some((id) => !allowed.has(id))) throw new AppError("A configured channel is not a text channel in this guild.", 404);
-    }
     const image = tool.name === "upload_image" ? mcpImageSchema.parse(args.input) : null;
     const imageBuffer = image ? Buffer.from(image.base64, "base64") : null;
     if (imageBuffer && imageBuffer.length > 5 * 1024 * 1024) throw new AppError("Image exceeds 5 MiB.", 400);
