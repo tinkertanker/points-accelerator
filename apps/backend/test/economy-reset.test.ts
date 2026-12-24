@@ -75,7 +75,7 @@ async function recordParticipantEntry(params: {
 }
 
 async function recordGroupEntry(params: {
-  type: "MANUAL_AWARD" | "LUCKYDRAW_WIN";
+  type: "MANUAL_AWARD" | "LUCKYDRAW_WIN" | "REACTION_REWARD";
   groupId: string;
   pointsDelta: number;
   currencyDelta: number;
@@ -561,35 +561,128 @@ describe("EconomyResetService.moduloBalances", () => {
 
 describe("EconomyResetService chunking helpers", () => {
   it("chunkParticipantSplits leaves small deltas alone", () => {
-    expect(chunkParticipantSplits([{ participantId: "p", currencyDelta: 500 }])).toEqual([
-      { participantId: "p", currencyDelta: 500 },
-    ]);
+    const chunks = chunkParticipantSplits([{ participantId: "p", currencyDelta: decimal(500) }]);
+    expect(chunks.map((chunk) => chunk.currencyDelta.toString())).toEqual(["500"]);
   });
 
   it("chunkParticipantSplits splits a delta exceeding the Decimal(18,6) integer limit", () => {
-    const delta = -119_999_999_999_001; // bigger than 999_999_999_999
+    const delta = decimal("-119999999999001.1234"); // bigger than 999_999_999_999
     const chunks = chunkParticipantSplits([{ participantId: "p", currencyDelta: delta }]);
     expect(chunks.length).toBeGreaterThan(1);
     for (const chunk of chunks) {
-      expect(Math.abs(chunk.currencyDelta)).toBeLessThanOrEqual(999_999_999_999);
+      expect(chunk.currencyDelta.abs().lessThanOrEqualTo(999_999_999_999)).toBe(true);
     }
-    const sum = chunks.reduce((acc, c) => acc + c.currencyDelta, 0);
-    expect(sum).toBe(delta);
+    const sum = chunks.reduce((acc, c) => acc.plus(c.currencyDelta), decimal(0));
+    expect(sum.toString()).toBe(delta.toString());
   });
 
   it("chunkGroupSplits chunks pointsDelta and currencyDelta independently", () => {
-    const splits = [
-      { groupId: "g", pointsDelta: 2_500_000_000_000, currencyDelta: 100 },
-    ];
+    const splits = [{ groupId: "g", pointsDelta: decimal(2_500_000_000_000), currencyDelta: decimal(100) }];
     const chunks = chunkGroupSplits(splits);
     for (const c of chunks) {
-      expect(Math.abs(c.pointsDelta)).toBeLessThanOrEqual(999_999_999_999);
-      expect(Math.abs(c.currencyDelta)).toBeLessThanOrEqual(999_999_999_999);
+      expect(c.pointsDelta.abs().lessThanOrEqualTo(999_999_999_999)).toBe(true);
+      expect(c.currencyDelta.abs().lessThanOrEqualTo(999_999_999_999)).toBe(true);
     }
-    const sumPoints = chunks.reduce((a, c) => a + c.pointsDelta, 0);
-    const sumCurrency = chunks.reduce((a, c) => a + c.currencyDelta, 0);
-    expect(sumPoints).toBe(2_500_000_000_000);
-    expect(sumCurrency).toBe(100);
+    const sumPoints = chunks.reduce((a, c) => a.plus(c.pointsDelta), decimal(0));
+    const sumCurrency = chunks.reduce((a, c) => a.plus(c.currencyDelta), decimal(0));
+    expect(sumPoints.toString()).toBe("2500000000000");
+    expect(sumCurrency.toString()).toBe("100");
+  });
+});
+
+describe("EconomyResetService exactness", () => {
+  // 18 significant digits: more than a JS number holds.
+  const LARGE_FRACTIONAL = "123456789012.123457";
+
+  async function exactBalances(participantId: string, groupId: string) {
+    const [participant] = await ctx.prisma.participantCurrencySplit.groupBy({
+      by: ["participantId"],
+      where: { participantId },
+      _sum: { currencyDelta: true },
+    });
+    const [group] = await ctx.prisma.ledgerSplit.groupBy({
+      by: ["groupId"],
+      where: { groupId },
+      _sum: { pointsDelta: true },
+    });
+    return { currency: participant!._sum.currencyDelta!.toString(), points: group!._sum.pointsDelta!.toString() };
+  }
+
+  async function seedLargeBalances() {
+    const group = await seedGroup("alpha", "role-alpha");
+    const participant = await seedParticipant(group.id, "student-1", "p-1");
+    await ctx.prisma.participantCurrencyEntry.create({
+      data: {
+        guildId: GUILD_ID,
+        type: "MANUAL_AWARD",
+        description: "large",
+        splits: { create: [{ participantId: participant.id, currencyDelta: decimal(LARGE_FRACTIONAL) }] },
+      },
+    });
+    await ctx.prisma.ledgerEntry.create({
+      data: {
+        guildId: GUILD_ID,
+        type: "MANUAL_AWARD",
+        description: "large",
+        splits: { create: [{ groupId: group.id, pointsDelta: decimal(LARGE_FRACTIONAL), currencyDelta: decimal(0) }] },
+      },
+    });
+    return { group, participant };
+  }
+
+  it("sets large fractional balances to exactly zero", async () => {
+    const { group, participant } = await seedLargeBalances();
+
+    await ctx.services.economyResetService.setBalances({
+      guildId: GUILD_ID,
+      actor: { userId: "admin", username: "admin" },
+      targetParticipantCurrency: 0,
+      targetGroupPoints: 0,
+      dryRun: false,
+    });
+
+    expect(await exactBalances(participant.id, group.id)).toEqual({ currency: "0", points: "0" });
+  });
+
+  it("caps large fractional balances to exactly the cap", async () => {
+    const { group, participant } = await seedLargeBalances();
+
+    await ctx.services.economyResetService.capBalances({
+      guildId: GUILD_ID,
+      actor: { userId: "admin", username: "admin" },
+      maxParticipantCurrency: 1,
+      maxGroupPoints: 1,
+      dryRun: false,
+    });
+
+    expect(await exactBalances(participant.id, group.id)).toEqual({ currency: "1", points: "1" });
+  });
+
+  it("accepts every Prisma ledger type through the reset route", async () => {
+    const group = await seedGroup("alpha", "role-alpha");
+    await recordGroupEntry({
+      type: "REACTION_REWARD",
+      groupId: group.id,
+      pointsDelta: 7,
+      currencyDelta: 0,
+      createdAt: new Date("2026-05-01T04:00:00Z"),
+    });
+
+    const response = await ctx.app.inject({
+      method: "POST",
+      url: "/api/admin/economy/reset",
+      headers: { "x-admin-token": ctx.env.ADMIN_TOKEN },
+      payload: {
+        mode: "reverse-entries-since",
+        since: "2026-05-01T00:00:00Z",
+        participantTypes: ["WRONG_CHANNEL_TAX"],
+        groupTypes: ["REACTION_REWARD", "GOFUNDME_DONATION"],
+        dryRun: false,
+      },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(await getGroupBalance(group.id)).toMatchObject({ points: 0 });
   });
 });
 

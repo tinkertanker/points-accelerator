@@ -99,7 +99,13 @@ const GROUP_REVERSAL_TYPE: LedgerEntryType = "CORRECTION";
 // Decimal(18,6) columns can hold up to 999_999_999_999.999999 in absolute
 // value (precision 18, scale 6 → 12 integer digits). Splits with a magnitude
 // exceeding this overflow Postgres on insert, so we chunk them before write.
-const MAX_SPLIT_MAGNITUDE = 999_999_999_999;
+const MAX_SPLIT_MAGNITUDE = decimal(999_999_999_999);
+
+// Correction splits stay in Decimal end to end: JS numbers lose digits on
+// large or fractional balances and leave residual dust after a reset.
+type ParticipantSplit = { participantId: string; currencyDelta: Prisma.Decimal };
+type GroupSplit = { groupId: string; pointsDelta: Prisma.Decimal; currencyDelta: Prisma.Decimal };
+const ZERO = decimal(0);
 
 export class EconomyResetService {
   public constructor(
@@ -131,12 +137,13 @@ export class EconomyResetService {
     }
 
     return this.prisma.$transaction(async (tx) => {
+      if (!params.dryRun) await lockLedgers(tx);
       const participantImpactMap = new Map<string, ParticipantImpact>();
       const groupImpactMap = new Map<string, GroupImpact>();
       let scannedParticipantEntries = 0;
       let scannedGroupEntries = 0;
-      const participantSplitsToWrite: Array<{ participantId: string; currencyDelta: number }> = [];
-      const groupSplitsToWrite: Array<{ groupId: string; pointsDelta: number; currencyDelta: number }> = [];
+      const participantSplitsToWrite: ParticipantSplit[] = [];
+      const groupSplitsToWrite: GroupSplit[] = [];
       const reversedParticipantEntryIds: string[] = [];
       const reversedGroupEntryIds: string[] = [];
 
@@ -153,9 +160,9 @@ export class EconomyResetService {
         for (const entry of entries) {
           reversedParticipantEntryIds.push(entry.id);
           for (const split of entry.splits) {
+            if (split.currencyDelta.isZero()) continue;
+            participantSplitsToWrite.push({ participantId: split.participantId, currencyDelta: split.currencyDelta.neg() });
             const delta = -decimalToNumber(split.currencyDelta);
-            if (delta === 0) continue;
-            participantSplitsToWrite.push({ participantId: split.participantId, currencyDelta: delta });
             const existing = participantImpactMap.get(split.participantId);
             if (existing) {
               existing.delta += delta;
@@ -186,10 +193,14 @@ export class EconomyResetService {
         for (const entry of entries) {
           reversedGroupEntryIds.push(entry.id);
           for (const split of entry.splits) {
+            if (split.pointsDelta.isZero() && split.currencyDelta.isZero()) continue;
+            groupSplitsToWrite.push({
+              groupId: split.groupId,
+              pointsDelta: split.pointsDelta.neg(),
+              currencyDelta: split.currencyDelta.neg(),
+            });
             const pointsDelta = -decimalToNumber(split.pointsDelta);
             const currencyDelta = -decimalToNumber(split.currencyDelta);
-            if (pointsDelta === 0 && currencyDelta === 0) continue;
-            groupSplitsToWrite.push({ groupId: split.groupId, pointsDelta, currencyDelta });
             const existing = groupImpactMap.get(split.groupId);
             if (existing) {
               existing.pointsDelta += pointsDelta;
@@ -237,10 +248,7 @@ export class EconomyResetService {
               createdByUserId: params.actor.userId,
               createdByUsername: params.actor.username,
               splits: {
-                create: merged.map((split) => ({
-                  participantId: split.participantId,
-                  currencyDelta: decimal(split.currencyDelta),
-                })),
+                create: merged,
               },
             },
           });
@@ -257,11 +265,7 @@ export class EconomyResetService {
               createdByUserId: params.actor.userId,
               createdByUsername: params.actor.username,
               splits: {
-                create: merged.map((split) => ({
-                  groupId: split.groupId,
-                  pointsDelta: decimal(split.pointsDelta),
-                  currencyDelta: decimal(split.currencyDelta),
-                })),
+                create: merged,
               },
             },
           });
@@ -336,21 +340,22 @@ export class EconomyResetService {
     }
 
     return this.prisma.$transaction(async (tx) => {
+      if (!params.dryRun) await lockLedgers(tx);
       const participantImpact: ParticipantImpact[] = [];
       const groupImpact: GroupImpact[] = [];
-      const participantSplits: Array<{ participantId: string; currencyDelta: number }> = [];
-      const groupSplits: Array<{ groupId: string; pointsDelta: number; currencyDelta: number }> = [];
+      const participantSplits: ParticipantSplit[] = [];
+      const groupSplits: GroupSplit[] = [];
 
       if (params.maxParticipantCurrency !== undefined) {
-        const cap = params.maxParticipantCurrency;
+        const cap = decimal(params.maxParticipantCurrency);
         const grouped = await tx.participantCurrencySplit.groupBy({
           by: ["participantId"],
           _sum: { currencyDelta: true },
           where: { participant: { guildId: params.guildId } },
         });
         const exceedingIds = grouped
-          .map((row) => ({ id: row.participantId, balance: decimalToNumber(row._sum.currencyDelta) }))
-          .filter((row) => row.balance > cap);
+          .map((row) => ({ id: row.participantId, balance: row._sum.currencyDelta ?? ZERO }))
+          .filter((row) => row.balance.greaterThan(cap));
         if (exceedingIds.length > 0) {
           const participants = await tx.participant.findMany({
             where: { id: { in: exceedingIds.map((row) => row.id) } },
@@ -360,15 +365,15 @@ export class EconomyResetService {
           for (const row of exceedingIds) {
             const participant = participantById.get(row.id);
             if (!participant) continue;
-            const delta = cap - row.balance;
+            const delta = cap.minus(row.balance);
             participantSplits.push({ participantId: row.id, currencyDelta: delta });
             participantImpact.push({
               participantId: row.id,
               discordUserId: participant.discordUserId,
               discordUsername: participant.discordUsername,
-              balanceBefore: row.balance,
-              delta,
-              balanceAfter: cap,
+              balanceBefore: decimalToNumber(row.balance),
+              delta: decimalToNumber(delta),
+              balanceAfter: decimalToNumber(cap),
             });
           }
         }
@@ -389,28 +394,11 @@ export class EconomyResetService {
         for (const row of grouped) {
           const group = groupById.get(row.groupId);
           if (!group) continue;
-          const pointsBefore = decimalToNumber(row._sum.pointsDelta);
-          const currencyBefore = decimalToNumber(row._sum.currencyDelta);
-          let pointsDelta = 0;
-          let currencyDelta = 0;
-          if (params.maxGroupPoints !== undefined && pointsBefore > params.maxGroupPoints) {
-            pointsDelta = params.maxGroupPoints - pointsBefore;
-          }
-          if (params.maxGroupCurrency !== undefined && currencyBefore > params.maxGroupCurrency) {
-            currencyDelta = params.maxGroupCurrency - currencyBefore;
-          }
-          if (pointsDelta === 0 && currencyDelta === 0) continue;
-          groupSplits.push({ groupId: row.groupId, pointsDelta, currencyDelta });
-          groupImpact.push({
-            groupId: row.groupId,
-            displayName: group.displayName,
-            pointsBefore,
-            pointsDelta,
-            pointsAfter: pointsBefore + pointsDelta,
-            currencyBefore,
-            currencyDelta,
-            currencyAfter: currencyBefore + currencyDelta,
-          });
+          const points = capImpact(row._sum.pointsDelta, params.maxGroupPoints);
+          const currency = capImpact(row._sum.currencyDelta, params.maxGroupCurrency);
+          if (points.delta.isZero() && currency.delta.isZero()) continue;
+          groupSplits.push({ groupId: row.groupId, pointsDelta: points.delta, currencyDelta: currency.delta });
+          groupImpact.push(groupImpactRow(row.groupId, group.displayName, points, currency));
         }
       }
 
@@ -470,10 +458,11 @@ export class EconomyResetService {
     }
 
     return this.prisma.$transaction(async (tx) => {
+      if (!params.dryRun) await lockLedgers(tx);
       const participantImpact: ParticipantImpact[] = [];
       const groupImpact: GroupImpact[] = [];
-      const participantSplits: Array<{ participantId: string; currencyDelta: number }> = [];
-      const groupSplits: Array<{ groupId: string; pointsDelta: number; currencyDelta: number }> = [];
+      const participantSplits: ParticipantSplit[] = [];
+      const groupSplits: GroupSplit[] = [];
 
       if (params.applyToParticipantCurrency) {
         const grouped = await tx.participantCurrencySplit.groupBy({
@@ -483,7 +472,7 @@ export class EconomyResetService {
         });
         const trimmed = grouped
           .map((row) => ({ id: row.participantId, ...moduloImpact(row._sum.currencyDelta, params.modulus) }))
-          .filter((row) => row.delta !== 0);
+          .filter((row) => !row.delta.isZero());
         if (trimmed.length > 0) {
           const participants = await tx.participant.findMany({
             where: { id: { in: trimmed.map((row) => row.id) } },
@@ -498,9 +487,9 @@ export class EconomyResetService {
               participantId: row.id,
               discordUserId: participant.discordUserId,
               discordUsername: participant.discordUsername,
-              balanceBefore: row.before,
-              delta: row.delta,
-              balanceAfter: row.after,
+              balanceBefore: decimalToNumber(row.before),
+              delta: decimalToNumber(row.delta),
+              balanceAfter: decimalToNumber(row.after),
             });
           }
         }
@@ -523,18 +512,9 @@ export class EconomyResetService {
           if (!group) continue;
           const points = moduloImpact(row._sum.pointsDelta, params.applyToGroupPoints ? params.modulus : undefined);
           const currency = moduloImpact(row._sum.currencyDelta, params.applyToGroupCurrency ? params.modulus : undefined);
-          if (points.delta === 0 && currency.delta === 0) continue;
+          if (points.delta.isZero() && currency.delta.isZero()) continue;
           groupSplits.push({ groupId: row.groupId, pointsDelta: points.delta, currencyDelta: currency.delta });
-          groupImpact.push({
-            groupId: row.groupId,
-            displayName: group.displayName,
-            pointsBefore: points.before,
-            pointsDelta: points.delta,
-            pointsAfter: points.after,
-            currencyBefore: currency.before,
-            currencyDelta: currency.delta,
-            currencyAfter: currency.after,
-          });
+          groupImpact.push(groupImpactRow(row.groupId, group.displayName, points, currency));
         }
       }
 
@@ -594,10 +574,11 @@ export class EconomyResetService {
     }
 
     return this.prisma.$transaction(async (tx) => {
+      if (!params.dryRun) await lockLedgers(tx);
       const participantImpact: ParticipantImpact[] = [];
       const groupImpact: GroupImpact[] = [];
-      const participantSplits: Array<{ participantId: string; currencyDelta: number }> = [];
-      const groupSplits: Array<{ groupId: string; pointsDelta: number; currencyDelta: number }> = [];
+      const participantSplits: ParticipantSplit[] = [];
+      const groupSplits: GroupSplit[] = [];
       const factor = decimal(params.factor);
 
       if (params.applyToParticipantCurrency) {
@@ -623,17 +604,15 @@ export class EconomyResetService {
             if (!participant) continue;
             const after = row.before.mul(factor).toDecimalPlaces(6);
             if (after.equals(row.before)) continue;
-            const delta = decimalToNumber(after.minus(row.before));
-            const balanceBefore = decimalToNumber(row.before);
-            const balanceAfter = decimalToNumber(after);
+            const delta = after.minus(row.before);
             participantSplits.push({ participantId: row.id, currencyDelta: delta });
             participantImpact.push({
               participantId: row.id,
               discordUserId: participant.discordUserId,
               discordUsername: participant.discordUsername,
-              balanceBefore,
-              delta,
-              balanceAfter,
+              balanceBefore: decimalToNumber(row.before),
+              delta: decimalToNumber(delta),
+              balanceAfter: decimalToNumber(after),
             });
           }
         }
@@ -662,23 +641,19 @@ export class EconomyResetService {
           const currencyAfterDecimal = params.applyToGroupCurrency
             ? currencyBeforeDecimal.mul(factor).toDecimalPlaces(6)
             : currencyBeforeDecimal;
-          const pointsDelta = decimalToNumber(pointsAfterDecimal.minus(pointsBeforeDecimal));
-          const currencyDelta = decimalToNumber(currencyAfterDecimal.minus(currencyBeforeDecimal));
-          if (pointsDelta === 0 && currencyDelta === 0) continue;
-
-          const pointsBefore = decimalToNumber(pointsBeforeDecimal);
-          const currencyBefore = decimalToNumber(currencyBeforeDecimal);
-          groupSplits.push({ groupId: row.groupId, pointsDelta, currencyDelta });
-          groupImpact.push({
-            groupId: row.groupId,
-            displayName: group.displayName,
-            pointsBefore,
-            pointsDelta,
-            pointsAfter: decimalToNumber(pointsAfterDecimal),
-            currencyBefore,
-            currencyDelta,
-            currencyAfter: decimalToNumber(currencyAfterDecimal),
-          });
+          const points = {
+            before: pointsBeforeDecimal,
+            after: pointsAfterDecimal,
+            delta: pointsAfterDecimal.minus(pointsBeforeDecimal),
+          };
+          const currency = {
+            before: currencyBeforeDecimal,
+            after: currencyAfterDecimal,
+            delta: currencyAfterDecimal.minus(currencyBeforeDecimal),
+          };
+          if (points.delta.isZero() && currency.delta.isZero()) continue;
+          groupSplits.push({ groupId: row.groupId, pointsDelta: points.delta, currencyDelta: currency.delta });
+          groupImpact.push(groupImpactRow(row.groupId, group.displayName, points, currency));
         }
       }
 
@@ -743,21 +718,22 @@ export class EconomyResetService {
     }
 
     return this.prisma.$transaction(async (tx) => {
+      if (!params.dryRun) await lockLedgers(tx);
       const participantImpact: ParticipantImpact[] = [];
       const groupImpact: GroupImpact[] = [];
-      const participantSplits: Array<{ participantId: string; currencyDelta: number }> = [];
-      const groupSplits: Array<{ groupId: string; pointsDelta: number; currencyDelta: number }> = [];
+      const participantSplits: ParticipantSplit[] = [];
+      const groupSplits: GroupSplit[] = [];
 
       if (params.targetParticipantCurrency !== undefined) {
-        const target = params.targetParticipantCurrency;
+        const target = decimal(params.targetParticipantCurrency);
         const grouped = await tx.participantCurrencySplit.groupBy({
           by: ["participantId"],
           _sum: { currencyDelta: true },
           where: { participant: { guildId: params.guildId } },
         });
         const drift = grouped
-          .map((row) => ({ id: row.participantId, balance: decimalToNumber(row._sum.currencyDelta) }))
-          .filter((row) => row.balance !== target);
+          .map((row) => ({ id: row.participantId, balance: row._sum.currencyDelta ?? ZERO }))
+          .filter((row) => !row.balance.equals(target));
         if (drift.length > 0) {
           const participants = await tx.participant.findMany({
             where: { id: { in: drift.map((row) => row.id) } },
@@ -767,15 +743,15 @@ export class EconomyResetService {
           for (const row of drift) {
             const p = byId.get(row.id);
             if (!p) continue;
-            const delta = target - row.balance;
+            const delta = target.minus(row.balance);
             participantSplits.push({ participantId: row.id, currencyDelta: delta });
             participantImpact.push({
               participantId: row.id,
               discordUserId: p.discordUserId,
               discordUsername: p.discordUsername,
-              balanceBefore: row.balance,
-              delta,
-              balanceAfter: target,
+              balanceBefore: decimalToNumber(row.balance),
+              delta: decimalToNumber(delta),
+              balanceAfter: decimalToNumber(target),
             });
           }
         }
@@ -798,24 +774,11 @@ export class EconomyResetService {
         for (const row of grouped) {
           const group = byId.get(row.groupId);
           if (!group) continue;
-          const pointsBefore = decimalToNumber(row._sum.pointsDelta);
-          const currencyBefore = decimalToNumber(row._sum.currencyDelta);
-          const pointsDelta =
-            params.targetGroupPoints !== undefined ? params.targetGroupPoints - pointsBefore : 0;
-          const currencyDelta =
-            params.targetGroupCurrency !== undefined ? params.targetGroupCurrency - currencyBefore : 0;
-          if (pointsDelta === 0 && currencyDelta === 0) continue;
-          groupSplits.push({ groupId: row.groupId, pointsDelta, currencyDelta });
-          groupImpact.push({
-            groupId: row.groupId,
-            displayName: group.displayName,
-            pointsBefore,
-            pointsDelta,
-            pointsAfter: pointsBefore + pointsDelta,
-            currencyBefore,
-            currencyDelta,
-            currencyAfter: currencyBefore + currencyDelta,
-          });
+          const points = setImpact(row._sum.pointsDelta, params.targetGroupPoints);
+          const currency = setImpact(row._sum.currencyDelta, params.targetGroupCurrency);
+          if (points.delta.isZero() && currency.delta.isZero()) continue;
+          groupSplits.push({ groupId: row.groupId, pointsDelta: points.delta, currencyDelta: currency.delta });
+          groupImpact.push(groupImpactRow(row.groupId, group.displayName, points, currency));
         }
       }
 
@@ -855,8 +818,8 @@ export class EconomyResetService {
       guildId: string;
       actor: ResetActor;
       description: string;
-      participantSplits: Array<{ participantId: string; currencyDelta: number }>;
-      groupSplits: Array<{ groupId: string; pointsDelta: number; currencyDelta: number }>;
+      participantSplits: ParticipantSplit[];
+      groupSplits: GroupSplit[];
       auditAction: string;
       auditPayload: Record<string, unknown>;
       totalCurrencyDelta: number;
@@ -876,10 +839,7 @@ export class EconomyResetService {
           createdByUserId: params.actor.userId,
           createdByUsername: params.actor.username,
           splits: {
-            create: chunkedParticipantSplits.map((split) => ({
-              participantId: split.participantId,
-              currencyDelta: decimal(split.currencyDelta),
-            })),
+            create: chunkedParticipantSplits,
           },
         },
       });
@@ -896,11 +856,7 @@ export class EconomyResetService {
           createdByUserId: params.actor.userId,
           createdByUsername: params.actor.username,
           splits: {
-            create: chunkedGroupSplits.map((split) => ({
-              groupId: split.groupId,
-              pointsDelta: decimal(split.pointsDelta),
-              currencyDelta: decimal(split.currencyDelta),
-            })),
+            create: chunkedGroupSplits,
           },
         },
       });
@@ -978,95 +934,105 @@ function sumImpact(participantImpact: ParticipantImpact[], groupImpact: GroupImp
   };
 }
 
-function mergeParticipantSplits(
-  splits: Array<{ participantId: string; currencyDelta: number }>,
-): Array<{ participantId: string; currencyDelta: number }> {
-  const merged = new Map<string, number>();
+/**
+ * Balances are read and corrected in one transaction, so a write landing in
+ * between would be left out and "set"/"cap" would not be exact. Block
+ * concurrent writes to both ledgers (reads still proceed) until the reset
+ * commits. The mode conflicts with itself, so two resets also run one at a time.
+ */
+async function lockLedgers(tx: Prisma.TransactionClient) {
+  await tx.$executeRaw`LOCK TABLE "ParticipantCurrencySplit", "LedgerSplit" IN SHARE ROW EXCLUSIVE MODE`;
+}
+
+function mergeParticipantSplits(splits: ParticipantSplit[]): ParticipantSplit[] {
+  const merged = new Map<string, Prisma.Decimal>();
   for (const split of splits) {
-    merged.set(split.participantId, (merged.get(split.participantId) ?? 0) + split.currencyDelta);
+    merged.set(split.participantId, (merged.get(split.participantId) ?? ZERO).plus(split.currencyDelta));
   }
   return Array.from(merged, ([participantId, currencyDelta]) => ({ participantId, currencyDelta })).filter(
-    (row) => row.currencyDelta !== 0,
+    (row) => !row.currencyDelta.isZero(),
   );
 }
 
-function mergeGroupSplits(
-  splits: Array<{ groupId: string; pointsDelta: number; currencyDelta: number }>,
-): Array<{ groupId: string; pointsDelta: number; currencyDelta: number }> {
-  const merged = new Map<string, { pointsDelta: number; currencyDelta: number }>();
+function mergeGroupSplits(splits: GroupSplit[]): GroupSplit[] {
+  const merged = new Map<string, { pointsDelta: Prisma.Decimal; currencyDelta: Prisma.Decimal }>();
   for (const split of splits) {
-    const existing = merged.get(split.groupId) ?? { pointsDelta: 0, currencyDelta: 0 };
-    existing.pointsDelta += split.pointsDelta;
-    existing.currencyDelta += split.currencyDelta;
-    merged.set(split.groupId, existing);
+    const existing = merged.get(split.groupId) ?? { pointsDelta: ZERO, currencyDelta: ZERO };
+    merged.set(split.groupId, {
+      pointsDelta: existing.pointsDelta.plus(split.pointsDelta),
+      currencyDelta: existing.currencyDelta.plus(split.currencyDelta),
+    });
   }
   return Array.from(merged, ([groupId, deltas]) => ({ groupId, ...deltas })).filter(
-    (row) => row.pointsDelta !== 0 || row.currencyDelta !== 0,
+    (row) => !row.pointsDelta.isZero() || !row.currencyDelta.isZero(),
   );
 }
 
-function moduloImpact(balance: Prisma.Decimal | null, modulus?: number) {
-  // Converting a large balance to number first can round it up to the next multiple.
-  const before = balance ?? decimal(0);
-  const after = modulus !== undefined && before.isPositive() ? before.mod(modulus) : before;
-  return { before: before.toNumber(), after: after.toNumber(), delta: after.minus(before).toNumber() };
+type BalanceChange = { before: Prisma.Decimal; after: Prisma.Decimal; delta: Prisma.Decimal };
+
+function balanceChange(before: Prisma.Decimal, after: Prisma.Decimal): BalanceChange {
+  return { before, after, delta: after.minus(before) };
 }
 
-function chunkSigned(value: number): number[] {
-  if (value === 0) return [];
-  if (Math.abs(value) <= MAX_SPLIT_MAGNITUDE) return [value];
-  const chunks: number[] = [];
-  let remaining = value;
-  const sign = remaining > 0 ? 1 : -1;
-  while (Math.abs(remaining) > MAX_SPLIT_MAGNITUDE) {
-    chunks.push(sign * MAX_SPLIT_MAGNITUDE);
-    remaining -= sign * MAX_SPLIT_MAGNITUDE;
-  }
-  if (remaining !== 0) chunks.push(remaining);
-  return chunks;
+function moduloImpact(balance: Prisma.Decimal | null, modulus?: number): BalanceChange {
+  const before = balance ?? ZERO;
+  return balanceChange(before, modulus !== undefined && before.isPositive() ? before.mod(modulus) : before);
 }
 
-export function chunkParticipantSplits(
-  splits: Array<{ participantId: string; currencyDelta: number }>,
-): Array<{ participantId: string; currencyDelta: number }> {
-  const out: Array<{ participantId: string; currencyDelta: number }> = [];
+function capImpact(balance: Prisma.Decimal | null, cap?: number): BalanceChange {
+  const before = balance ?? ZERO;
+  return balanceChange(before, cap !== undefined && before.greaterThan(cap) ? decimal(cap) : before);
+}
+
+function setImpact(balance: Prisma.Decimal | null, target?: number): BalanceChange {
+  const before = balance ?? ZERO;
+  return balanceChange(before, target !== undefined ? decimal(target) : before);
+}
+
+function groupImpactRow(groupId: string, displayName: string, points: BalanceChange, currency: BalanceChange): GroupImpact {
+  return {
+    groupId,
+    displayName,
+    pointsBefore: decimalToNumber(points.before),
+    pointsDelta: decimalToNumber(points.delta),
+    pointsAfter: decimalToNumber(points.after),
+    currencyBefore: decimalToNumber(currency.before),
+    currencyDelta: decimalToNumber(currency.delta),
+    currencyAfter: decimalToNumber(currency.after),
+  };
+}
+
+/** Takes at most MAX_SPLIT_MAGNITUDE off `remaining`, keeping its sign. */
+function nextChunk(remaining: Prisma.Decimal): Prisma.Decimal {
+  return remaining.abs().greaterThan(MAX_SPLIT_MAGNITUDE)
+    ? MAX_SPLIT_MAGNITUDE.mul(remaining.isNegative() ? -1 : 1)
+    : remaining;
+}
+
+export function chunkParticipantSplits(splits: ParticipantSplit[]): ParticipantSplit[] {
+  const out: ParticipantSplit[] = [];
   for (const split of splits) {
-    for (const currencyDelta of chunkSigned(split.currencyDelta)) {
+    let remaining = split.currencyDelta;
+    while (!remaining.isZero()) {
+      const currencyDelta = nextChunk(remaining);
       out.push({ participantId: split.participantId, currencyDelta });
+      remaining = remaining.minus(currencyDelta);
     }
   }
   return out;
 }
 
-export function chunkGroupSplits(
-  splits: Array<{ groupId: string; pointsDelta: number; currencyDelta: number }>,
-): Array<{ groupId: string; pointsDelta: number; currencyDelta: number }> {
-  const out: Array<{ groupId: string; pointsDelta: number; currencyDelta: number }> = [];
+export function chunkGroupSplits(splits: GroupSplit[]): GroupSplit[] {
+  const out: GroupSplit[] = [];
   for (const split of splits) {
     let pointsRemaining = split.pointsDelta;
     let currencyRemaining = split.currencyDelta;
-    while (
-      Math.abs(pointsRemaining) > MAX_SPLIT_MAGNITUDE ||
-      Math.abs(currencyRemaining) > MAX_SPLIT_MAGNITUDE
-    ) {
-      const pointsChunk =
-        Math.abs(pointsRemaining) > MAX_SPLIT_MAGNITUDE
-          ? (pointsRemaining > 0 ? MAX_SPLIT_MAGNITUDE : -MAX_SPLIT_MAGNITUDE)
-          : pointsRemaining;
-      const currencyChunk =
-        Math.abs(currencyRemaining) > MAX_SPLIT_MAGNITUDE
-          ? (currencyRemaining > 0 ? MAX_SPLIT_MAGNITUDE : -MAX_SPLIT_MAGNITUDE)
-          : currencyRemaining;
-      out.push({ groupId: split.groupId, pointsDelta: pointsChunk, currencyDelta: currencyChunk });
-      pointsRemaining -= pointsChunk;
-      currencyRemaining -= currencyChunk;
-    }
-    if (pointsRemaining !== 0 || currencyRemaining !== 0) {
-      out.push({
-        groupId: split.groupId,
-        pointsDelta: pointsRemaining,
-        currencyDelta: currencyRemaining,
-      });
+    while (!pointsRemaining.isZero() || !currencyRemaining.isZero()) {
+      const pointsDelta = nextChunk(pointsRemaining);
+      const currencyDelta = nextChunk(currencyRemaining);
+      out.push({ groupId: split.groupId, pointsDelta, currencyDelta });
+      pointsRemaining = pointsRemaining.minus(pointsDelta);
+      currencyRemaining = currencyRemaining.minus(currencyDelta);
     }
   }
   return out;

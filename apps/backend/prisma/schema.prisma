@@ -273,11 +273,12 @@ model LedgerEntry {
 
   @@index([guildId, createdAt(sort: Desc)])
   @@index([guildId, externalRef])
-  // Also maintained via raw SQL: a partial UNIQUE index
-  // "LedgerEntry_message_reward_dedupe_key" on (guildId, externalRef) WHERE
-  // type = 'MESSAGE_REWARD'. Prisma cannot model partial indexes; see migration
-  // 20260615130000_passive_reward_dedupe. Do not "fix" the resulting drift by
-  // dropping it.
+  // Also maintained via raw SQL: partial UNIQUE indexes on (guildId,
+  // externalRef) named "LedgerEntry_message_reward_dedupe_key" (WHERE type =
+  // 'MESSAGE_REWARD', migration 20260615130000_passive_reward_dedupe) and
+  // "LedgerEntry_reaction_reward_dedupe_key" (WHERE type = 'REACTION_REWARD',
+  // migration 20261224120000_reaction_reward_group_dedupe). Prisma cannot model
+  // partial indexes. Do not "fix" the resulting drift by dropping them.
 }
 
 model LedgerSplit {
@@ -431,11 +432,13 @@ model ParticipantCurrencyEntry {
 
   @@index([guildId, createdAt(sort: Desc)])
   @@index([guildId, externalRef])
-  // Also maintained via raw SQL: a partial UNIQUE index
-  // "ParticipantCurrencyEntry_message_reward_dedupe_key" on (guildId,
-  // externalRef) WHERE type = 'MESSAGE_REWARD'. Prisma cannot model partial
-  // indexes; see migration 20260615130000_passive_reward_dedupe. Do not "fix"
-  // the resulting drift by dropping it.
+  // Also maintained via raw SQL: partial UNIQUE indexes on (guildId,
+  // externalRef) named "ParticipantCurrencyEntry_message_reward_dedupe_key"
+  // (WHERE type = 'MESSAGE_REWARD', migration 20260615130000_passive_reward_dedupe)
+  // and "ParticipantCurrencyEntry_reaction_externalRef_unique" (WHERE type =
+  // 'REACTION_REWARD', migration 20260429120100_unique_reaction_external_ref).
+  // Prisma cannot model partial indexes. Do not "fix" the resulting drift by
+  // dropping them.
 }
 
 model ParticipantCurrencySplit {

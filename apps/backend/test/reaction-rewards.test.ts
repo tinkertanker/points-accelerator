@@ -402,6 +402,37 @@ describe("reaction reward rules", () => {
     ).resolves.toBe(0);
   });
 
+  it("pays group points once when the same reaction is delivered concurrently", async () => {
+    const { group, participant } = await seedGroupAndParticipant();
+    const rule = await ctx.services.reactionRewardService.create({
+      guildId: ctx.env.GUILD_ID,
+      input: {
+        channelId: "ch-counting",
+        botUserId: "bot-counter",
+        emoji: "⭐",
+        payoutTarget: "GROUP_POINTS",
+        pointsDelta: 25,
+      },
+    });
+    const apply = () =>
+      ctx.services.reactionRewardService.applyReaction({
+        guildId: ctx.env.GUILD_ID,
+        rule,
+        participantId: participant.id,
+        groupId: group.id,
+        messageId: "msg-race",
+        messageAuthorUserId: "user-counter",
+        messageAuthorUsername: "counter",
+      });
+
+    const results = await Promise.all(Array.from({ length: 8 }, apply));
+
+    expect(results.filter((result) => result !== null)).toHaveLength(1);
+    await expect(ctx.services.economyService.getGroupBalance(group.id)).resolves.toMatchObject({
+      pointsBalance: 25,
+    });
+  });
+
   it("can multiply group points by the number counted in the message", async () => {
     const { group, participant } = await seedGroupAndParticipant();
     const rule = await ctx.services.reactionRewardService.create({

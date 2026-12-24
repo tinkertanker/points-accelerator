@@ -11,7 +11,11 @@ export class StorageService {
   private readonly publicUrl: string | undefined;
 
   public constructor(env: AppEnv) {
-    if (env.R2_ENDPOINT && env.R2_ACCESS_KEY_ID && env.R2_SECRET_ACCESS_KEY && env.R2_BUCKET_NAME) {
+    // R2_PUBLIC_URL is required: a bucket's public r2.dev host is
+    // pub-<bucket hash>.r2.dev, which cannot be derived from the bucket name.
+    // Without it, uploads would store unreachable links, so stay unconfigured
+    // and let callers keep the Discord attachment URL instead.
+    if (env.R2_ENDPOINT && env.R2_ACCESS_KEY_ID && env.R2_SECRET_ACCESS_KEY && env.R2_BUCKET_NAME && env.R2_PUBLIC_URL) {
       this.client = new S3Client({
         region: "auto",
         endpoint: env.R2_ENDPOINT,
@@ -21,7 +25,7 @@ export class StorageService {
         },
       });
       this.bucketName = env.R2_BUCKET_NAME;
-      this.publicUrl = env.R2_PUBLIC_URL?.replace(/\/+$/, "");
+      this.publicUrl = env.R2_PUBLIC_URL.replace(/\/+$/, "");
     } else {
       this.client = null;
     }
@@ -42,7 +46,7 @@ export class StorageService {
     originalFilename?: string;
   }): Promise<{ key: string; url: string }> {
     if (!this.client || !this.bucketName) {
-      throw new Error("Storage is not configured. Set R2_ENDPOINT, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, and R2_BUCKET_NAME.");
+      throw new Error("Storage is not configured. Set R2_ENDPOINT, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET_NAME, and R2_PUBLIC_URL.");
     }
 
     const metadata = this.normaliseUploadMetadata({
@@ -63,14 +67,14 @@ export class StorageService {
       }),
     );
 
-    const url = this.publicUrl ? `${this.publicUrl}/${key}` : `https://${this.bucketName}.r2.dev/${key}`;
+    const url = `${this.publicUrl}/${key}`;
 
     return { key, url };
   }
 
   public async delete(key: string): Promise<void> {
     if (!this.client || !this.bucketName) {
-      throw new Error("Storage is not configured. Set R2_ENDPOINT, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, and R2_BUCKET_NAME.");
+      throw new Error("Storage is not configured. Set R2_ENDPOINT, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET_NAME, and R2_PUBLIC_URL.");
     }
 
     await this.client.send(

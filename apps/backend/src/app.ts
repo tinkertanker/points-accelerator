@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import cookie from "@fastify/cookie";
 import cors from "@fastify/cors";
 import multipart from "@fastify/multipart";
+import { LedgerEntryType, ParticipantCurrencyEntryType } from "@prisma/client";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import { z } from "zod";
 import { zodToJsonSchema } from "zod-to-json-schema";
@@ -196,42 +197,12 @@ const participantRegisterSchema = z.object({
   groupId: z.string().min(1),
 });
 
-const PARTICIPANT_LEDGER_TYPES = [
-  "MESSAGE_REWARD",
-  "MANUAL_AWARD",
-  "MANUAL_DEDUCT",
-  "CORRECTION",
-  "TRANSFER",
-  "DONATION",
-  "SHOP_REDEMPTION",
-  "SUBMISSION_REWARD",
-  "BET_WIN",
-  "BET_LOSS",
-  "LUCKYDRAW_WIN",
-  "REACTION_REWARD",
-] as const;
-
-const GROUP_LEDGER_TYPES = [
-  "MESSAGE_REWARD",
-  "MANUAL_AWARD",
-  "MANUAL_DEDUCT",
-  "CORRECTION",
-  "TRANSFER",
-  "DONATION",
-  "SHOP_REDEMPTION",
-  "ADJUSTMENT",
-  "SUBMISSION_REWARD",
-  "BET_WIN",
-  "BET_LOSS",
-  "LUCKYDRAW_WIN",
-] as const;
-
 const economyResetSchema = z.discriminatedUnion("mode", [
   z.object({
     mode: z.literal("reverse-entries-since"),
     since: z.string().datetime({ offset: true }),
-    participantTypes: z.array(z.enum(PARTICIPANT_LEDGER_TYPES)).optional(),
-    groupTypes: z.array(z.enum(GROUP_LEDGER_TYPES)).optional(),
+    participantTypes: z.array(z.nativeEnum(ParticipantCurrencyEntryType)).optional(),
+    groupTypes: z.array(z.nativeEnum(LedgerEntryType)).optional(),
     note: z.string().max(500).optional(),
     dryRun: z.boolean(),
   }),
@@ -462,9 +433,17 @@ export function createApp(params: {
     return session;
   };
 
-  const touchSession = (sessionId: string, record: SessionRecord) => {
+  // Callers read the session before awaiting, so apply changes to the record as
+  // it is now: a logout or guild switch that landed meanwhile must not be undone.
+  const touchSession = (sessionId: string, changes: Pick<Partial<SessionRecord>, "activeGuildId"> = {}) => {
+    const current = getSessionRecord(sessionId);
+    if (!current) {
+      return;
+    }
+
     dashboardSessions.set(sessionId, {
-      ...record,
+      ...current,
+      ...changes,
       expiresAt: Date.now() + SESSION_TTL_MS,
     });
   };
@@ -548,7 +527,7 @@ export function createApp(params: {
       mentorRoleIds: settings.mentorRoleIds,
     });
 
-    touchSession(sessionId!, session);
+    touchSession(sessionId!);
 
     return {
       ...member,
@@ -999,13 +978,13 @@ export function createApp(params: {
     // resolve a stale guild and surfacing a 503.
     const accessibleGuildIds = new Set(availableGuilds.map((guild) => guild.guildId));
     if (stored.activeGuildId && !accessibleGuildIds.has(stored.activeGuildId)) {
-      touchSession(sessionId!, { ...stored, activeGuildId: null });
+      touchSession(sessionId!, { activeGuildId: null });
     }
 
     // Auto-select if exactly one guild matches and none is selected.
     const refreshed = getSessionRecord(sessionId);
     if (refreshed && !refreshed.activeGuildId && availableGuilds.length === 1) {
-      touchSession(sessionId!, { ...refreshed, activeGuildId: availableGuilds[0]!.guildId });
+      touchSession(sessionId!, { activeGuildId: availableGuilds[0]!.guildId });
     }
 
     const current = getSessionRecord(sessionId);
@@ -1069,7 +1048,7 @@ export function createApp(params: {
       throw new AppError("You don't have access to that server.", 403);
     }
 
-    touchSession(sessionId!, { ...stored, activeGuildId: payload.guildId });
+    touchSession(sessionId!, { activeGuildId: payload.guildId });
     return { activeGuildId: payload.guildId };
   });
 
@@ -1080,7 +1059,7 @@ export function createApp(params: {
       return { activeGuildId: null };
     }
 
-    touchSession(sessionId!, { ...stored, activeGuildId: null });
+    touchSession(sessionId!, { activeGuildId: null });
     return { activeGuildId: null };
   });
 
@@ -1171,6 +1150,24 @@ export function createApp(params: {
 
   app.put("/api/settings", { preHandler: requireAdmin }, async (request) => {
     const input = settingsSchema.parse(request.body);
+    // Discord channel IDs are global: a guild-scoped settings row alone does not
+    // stop the bot posting into another guild through a configured ID. Only
+    // newly chosen channels are checked, so a channel deleted in Discord does
+    // not block saving unrelated settings.
+    const current = await services.configService.getOrCreate(guildIdOf(request));
+    const channelIdsOf = (settings: Record<string, unknown>) =>
+      Object.entries(settings)
+        .filter(([key]) => /ChannelIds?$/.test(key))
+        .flatMap(([, value]) => (typeof value === "string" ? [value] : Array.isArray(value) ? (value as string[]) : []));
+    const currentChannelIds = new Set(channelIdsOf(current));
+    const newChannelIds = channelIdsOf(input).filter((id) => !currentChannelIds.has(id));
+    if (newChannelIds.length) {
+      if (!params.botRuntime) throw new AppError("Live Discord channel verification is unavailable.", 503);
+      const allowed = new Set((await params.botRuntime.getTextChannels(guildIdOf(request))).map((channel) => channel.id));
+      if (newChannelIds.some((id) => !allowed.has(id))) {
+        throw new AppError("A configured channel is not a text channel in this guild.", 404);
+      }
+    }
     const settings = await services.configService.update(guildIdOf(request), input);
     return serialiseSettings(settings);
   });
@@ -1574,15 +1571,7 @@ export function createApp(params: {
         throw new AppError("A configured channel is not a text channel in this guild.", 404);
       }
     }
-    const posted = config.listingChannelId
-      ? await params.botRuntime?.postListing(
-          guildIdOf(request),
-          config.listingChannelId,
-          `New listing from ${payload.actorUsername ?? payload.actorUserId}: **${payload.title}**\n${payload.description}\nQuantity: ${
-            payload.quantity ?? "infinite"
-          }`,
-        )
-      : null;
+    const listingChannelId = config.listingChannelId;
 
     return services.listingService.create({
       guildId: guildIdOf(request),
@@ -1594,8 +1583,17 @@ export function createApp(params: {
       title: payload.title,
       description: payload.description,
       quantity: payload.quantity ?? null,
-      channelId: posted?.channelId ?? config.listingChannelId,
-      messageId: posted?.messageId,
+      channelId: listingChannelId,
+      post: listingChannelId
+        ? () =>
+            params.botRuntime!.postListing(
+              guildIdOf(request),
+              listingChannelId,
+              `New listing from ${payload.actorUsername ?? payload.actorUserId}: **${payload.title}**\n${payload.description}\nQuantity: ${
+                payload.quantity ?? "infinite"
+              }`,
+            )
+        : undefined,
       adminAction: mcpAdminRequests.has(request),
     });
   });
@@ -2041,18 +2039,6 @@ export function createApp(params: {
     if (!tool) throw new AppError("Unknown MCP tool.", 400);
     const args = tool.schema.parse(payload.arguments) as { id?: string; input?: unknown; query?: Record<string, unknown> };
     const session = sessionFor(request);
-    // Discord channel IDs are global: a guild-scoped settings row alone does not
-    // prevent the bot from posting into another guild through a configured ID.
-    const channelIds = tool.name === "update_settings"
-      ? Object.entries(args.input as Record<string, unknown>)
-          .filter(([key]) => /ChannelIds?$/.test(key))
-          .flatMap(([, value]) => typeof value === "string" ? [value] : Array.isArray(value) ? value as string[] : [])
-      : [];
-    if (channelIds.length) {
-      if (!params.botRuntime) throw new AppError("Live Discord channel verification is unavailable.", 503);
-      const allowed = new Set((await params.botRuntime.getTextChannels(session.activeGuildId)).map((channel) => channel.id));
-      if (channelIds.some((id) => !allowed.has(id))) throw new AppError("A configured channel is not a text channel in this guild.", 404);
-    }
     const image = tool.name === "upload_image" ? mcpImageSchema.parse(args.input) : null;
     const imageBuffer = image ? Buffer.from(image.base64, "base64") : null;
     if (imageBuffer && imageBuffer.length > 5 * 1024 * 1024) throw new AppError("Image exceeds 5 MiB.", 400);

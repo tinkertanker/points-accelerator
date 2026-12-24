@@ -1044,7 +1044,7 @@ describe("bot runtime", () => {
 
   it("mentions the selected student in /award currency replies for member currency awards", async () => {
     const { runtime, services } = createRuntimeFixture();
-    services.participantService.ensureForGroup.mockResolvedValue({
+    services.participantService.ensureParticipant.mockResolvedValue({
       id: "participant-2",
       indexId: "dffrffcrc67",
       discordUsername: null,
@@ -1552,6 +1552,102 @@ describe("bot runtime", () => {
     expect(reply).toHaveBeenCalledWith("Awarded 15 bananas 💲 each to 2 members across <@&group-role> (2). Reason: Team effort");
   });
 
+  it("fails /award currencygroup instead of skipping a group whose member lookup fails", async () => {
+    const { runtime, services } = createRuntimeFixture();
+    services.groupService.resolveGroupByIdentifier.mockImplementation(async (_guildId: string, target: string) =>
+      target === "gryff"
+        ? { id: "group-1", displayName: "Gryffindor", roleId: "group-role" }
+        : { id: "group-2", displayName: "Hufflepuff", roleId: "huff-role" },
+    );
+    services.groupService.findGroupsFromOrderedRoles
+      .mockResolvedValueOnce([{ id: "group-1", displayName: "Gryffindor", roleId: "group-role" }])
+      .mockRejectedValueOnce(new Error("connection reset"));
+    const members = new Map([
+      ["student-1", { user: { id: "student-1", username: "alex", bot: false }, roles: { cache: new Map([["group-role", {}]]) } }],
+      ["student-2", { user: { id: "student-2", username: "bailey", bot: false }, roles: { cache: new Map([["huff-role", {}]]) } }],
+    ]);
+    const fetchMember = vi.fn(async (userId?: string) =>
+      userId === "staff-1"
+        ? { roles: { cache: new Map([["staff-role", {}]]) }, permissions: { has: vi.fn().mockReturnValue(false) } }
+        : userId
+          ? null
+          : members,
+    );
+
+    await expect(
+      (runtime as any).handleCommand({
+        guildId: "guild-test",
+        commandName: "award",
+        guild: { members: { fetch: fetchMember } },
+        options: {
+          getSubcommand: () => "currencygroup",
+          getNumber: vi.fn((name: string) => (name === "amount" ? 15 : null)),
+          getString: vi.fn((name: string) => (name === "targets" ? "gryff,huff" : "Team effort")),
+        },
+        reply: vi.fn(),
+        user: { id: "staff-1", username: "Mentor" },
+      }),
+    ).rejects.toThrow("connection reset");
+    expect(services.participantCurrencyService.awardParticipants).not.toHaveBeenCalled();
+  });
+
+  describe("/award currency for a member without a group", () => {
+    async function awardGrouplessStudent(allowGrouplessEarning: boolean) {
+      const { runtime, services, config } = createRuntimeFixture();
+      config.allowGrouplessEarning = allowGrouplessEarning;
+      services.groupService.findGroupFromRoleIds.mockResolvedValue(null);
+      // Matches GroupService: the strict resolver throws for members without a group.
+      services.groupService.resolveGroupFromRoleIds.mockRejectedValue(new Error("You are not mapped to an active group."));
+      services.participantService.ensureParticipant.mockResolvedValue({
+        id: "participant-groupless",
+        indexId: "AUTO",
+        discordUsername: "loner",
+        groupId: null,
+        group: null,
+      });
+      const reply = vi.fn().mockResolvedValue(undefined);
+      const fetchMember = vi.fn(async (userId: string) =>
+        userId === "staff-1"
+          ? { roles: { cache: new Map([["staff-role", {}]]) }, permissions: { has: vi.fn().mockReturnValue(false) } }
+          : { displayName: "Lone Wolf", roles: { cache: new Map() }, permissions: { has: vi.fn().mockReturnValue(false) } },
+      );
+      const run = () =>
+        (runtime as any).handleCommand({
+          guildId: "guild-test",
+          commandName: "award",
+          guild: { members: { fetch: fetchMember } },
+          options: {
+            getSubcommand: () => "currency",
+            getNumber: vi.fn((name: string) => (name === "amount" ? 5 : null)),
+            getUser: vi.fn((name: string) =>
+              name === "member" ? { id: "student-9", username: "loner", globalName: "Lone Wolf" } : null,
+            ),
+            getString: vi.fn().mockReturnValue("Helped out"),
+          },
+          reply,
+          user: { id: "staff-1", username: "Mentor" },
+        });
+      return { run, services };
+    }
+
+    it("awards the wallet when group-less earning is on", async () => {
+      const { run, services } = await awardGrouplessStudent(true);
+
+      await run();
+
+      expect(services.participantCurrencyService.awardParticipants).toHaveBeenCalledWith(
+        expect.objectContaining({ targetParticipantIds: ["participant-groupless"], currencyDelta: 5 }),
+      );
+    });
+
+    it("still requires a group when group-less earning is off", async () => {
+      const { run, services } = await awardGrouplessStudent(false);
+
+      await expect(run()).rejects.toThrow("You are not mapped to an active group.");
+      expect(services.participantCurrencyService.awardParticipants).not.toHaveBeenCalled();
+    });
+  });
+
   describe("/award currencybulk", () => {
     function setupCurrencyBulkFixture() {
       const fixture = createRuntimeFixture();
@@ -1562,7 +1658,7 @@ describe("bot runtime", () => {
         }
         return { id: "group-0", displayName: "Staff", roleId: "staff-role" };
       });
-      services.participantService.ensureForGroup.mockImplementation(
+      services.participantService.ensureParticipant.mockImplementation(
         async ({ discordUserId, discordUsername, groupId }: { discordUserId: string; discordUsername: string; groupId: string }) => ({
           id: `participant-${discordUserId}`,
           indexId: `IDX-${discordUserId}`,

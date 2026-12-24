@@ -267,8 +267,8 @@ export default function GuidePanel() {
                     <tr>
                       <td><code>/submit</code></td>
                       <td>Student</td>
-                      <td><code>assignment</code> <code>image</code> <code>text</code></td>
-                      <td>Submit work for an assignment (image and/or text)</td>
+                      <td><code>assignment</code> <code>note</code> <code>link</code> <code>media</code></td>
+                      <td>Submit work for an assignment (a note, a link, an image or video, or any mix)</td>
                     </tr>
 
                     <tr>
@@ -278,13 +278,13 @@ export default function GuidePanel() {
                       <td><code>/leaderboard</code></td>
                       <td>Everyone</td>
                       <td>&mdash;</td>
-                      <td>Show the top 10 groups by points</td>
+                      <td>Rank groups by points, 10 per page with Prev/Next buttons</td>
                     </tr>
                     <tr>
                       <td><code>/forbes</code></td>
                       <td>Everyone</td>
                       <td>&mdash;</td>
-                      <td>Show the top 10 students by wallet currency</td>
+                      <td>Rank students by wallet currency, 10 per page with Prev/Next buttons</td>
                     </tr>
                     <tr>
                       <td><code>/ledger</code></td>
@@ -315,8 +315,8 @@ export default function GuidePanel() {
               </div>
               <p>
                 Students can also submit by replying to their own message while mentioning the bot:{" "}
-                <code>@bot submit assignment-name</code>. The bot picks up the text and any image from the original
-                message.
+                <code>@bot submit assignment-name</code>. The bot picks up the text and any image or video from the
+                original message.
               </p>
             </div>
           </details>
@@ -329,7 +329,7 @@ export default function GuidePanel() {
               <p>
                 The dashboard adapts based on your role. <strong>Admins</strong> (guild owners and roles with the{" "}
                 <em>canManageDashboard</em> capability) see every tab. <strong>Mentors</strong> (roles listed in
-                Settings → Mentor roles) see Store, Assignments, Leaderboard, and this Guide.{" "}
+                Settings → Mentor roles) see Store, Fulfilment, Assignments, Leaderboard, and this Guide.{" "}
                 <strong>Members</strong> see only the Leaderboard and this Guide.
               </p>
 
@@ -345,8 +345,12 @@ export default function GuidePanel() {
                 <dd>Create and manage items students can buy with points or currency.</dd>
                 <dt>Assignments</dt>
                 <dd>Create prompts with deadlines and rewards. Review student submissions.</dd>
+                <dt>Fulfilment</dt>
+                <dd>Queue of executed purchases waiting to be handed over; mark each one fulfilled or cancelled.</dd>
                 <dt>Activity</dt>
                 <dd>Live leaderboard and the full transaction ledger.</dd>
+                <dt>Admin tools</dt>
+                <dd>Economy reset (reverse, cap, trim, rescale, or set balances) and participant sanctions.</dd>
               </dl>
 
               <h3>Capability matrix</h3>
@@ -384,7 +388,8 @@ export default function GuidePanel() {
               <h3>Stock management</h3>
               <p>
                 Leave stock blank for unlimited supply. Set a number to cap how many times the item can be purchased —
-                stock is deducted on fulfilment.
+                stock is deducted when a group purchase reaches its approval threshold and its points are charged, and
+                returned if the purchase is later cancelled.
               </p>
 
               <h3>Marketplace listings</h3>
@@ -409,9 +414,10 @@ export default function GuidePanel() {
 
               <h3>Submitting work</h3>
               <p>
-                Students use <code>/submit assignment-name</code> with an optional image attachment and text
-                description. They can also reply to their own Discord message while mentioning the bot — the bot
-                picks up the text and image from the original message. Images up to 10 MB are supported.
+                Students use <code>/submit assignment-name</code> with an optional <code>note</code>,{" "}
+                <code>link</code>, and <code>media</code> attachment. They can also reply to their own Discord message
+                while mentioning the bot — the bot picks up the text and attachment from the original message. Images
+                and videos up to 25 MB are supported.
               </p>
 
               <h3>Review workflow</h3>
@@ -423,7 +429,12 @@ export default function GuidePanel() {
                 <dt>Outstanding</dt>
                 <dd>Exceptional work — bonus rewards are credited on top of the base amount.</dd>
                 <dt>Rejected</dt>
-                <dd>No rewards. The student can resubmit if the assignment is still active.</dd>
+                <dd>
+                  No rewards. Rejecting from the Discord submission feed deletes the submission, so the student can
+                  submit again while the assignment is active. Rejecting from the dashboard or with{" "}
+                  <code>/review_submission</code> keeps it as Rejected, which blocks a new submission for that
+                  assignment.
+                </dd>
               </dl>
               <p>
                 Use <code>/missing</code> to see which participants haven&rsquo;t submitted for each active assignment.
@@ -456,15 +467,17 @@ export default function GuidePanel() {
 
               <h3>How does the passive-reward cooldown work?</h3>
               <p>
-                The cooldown is tracked per student, per group, in the bot&rsquo;s memory. After a student earns a
+                The cooldown is tracked per student (not per group, so switching groups does not reset it), in the
+                bot&rsquo;s memory. After a student earns a
                 passive reward, they must wait the configured number of seconds before their next qualifying message
                 earns again. The cooldown resets if the bot restarts.
               </p>
 
               <h3>Can I reset all balances?</h3>
               <p>
-                There is no reset button in the dashboard. To reset balances you would need to clear the ledger data
-                directly in the database. Reach out to the project maintainer if you need a full reset.
+                Yes. Admins can use <strong>Admin tools → Economy reset</strong> to set every balance to a value
+                (for example zero), or to reverse, cap, trim, or rescale balances. Each reset writes correction entries
+                rather than deleting history, and a dry run previews the impact first.
               </p>
             </div>
           </details>
