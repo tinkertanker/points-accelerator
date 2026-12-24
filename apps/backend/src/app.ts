@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import cookie from "@fastify/cookie";
 import cors from "@fastify/cors";
 import multipart from "@fastify/multipart";
+import { LedgerEntryType, ParticipantCurrencyEntryType } from "@prisma/client";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import { z } from "zod";
 import { zodToJsonSchema } from "zod-to-json-schema";
@@ -196,42 +197,12 @@ const participantRegisterSchema = z.object({
   groupId: z.string().min(1),
 });
 
-const PARTICIPANT_LEDGER_TYPES = [
-  "MESSAGE_REWARD",
-  "MANUAL_AWARD",
-  "MANUAL_DEDUCT",
-  "CORRECTION",
-  "TRANSFER",
-  "DONATION",
-  "SHOP_REDEMPTION",
-  "SUBMISSION_REWARD",
-  "BET_WIN",
-  "BET_LOSS",
-  "LUCKYDRAW_WIN",
-  "REACTION_REWARD",
-] as const;
-
-const GROUP_LEDGER_TYPES = [
-  "MESSAGE_REWARD",
-  "MANUAL_AWARD",
-  "MANUAL_DEDUCT",
-  "CORRECTION",
-  "TRANSFER",
-  "DONATION",
-  "SHOP_REDEMPTION",
-  "ADJUSTMENT",
-  "SUBMISSION_REWARD",
-  "BET_WIN",
-  "BET_LOSS",
-  "LUCKYDRAW_WIN",
-] as const;
-
 const economyResetSchema = z.discriminatedUnion("mode", [
   z.object({
     mode: z.literal("reverse-entries-since"),
     since: z.string().datetime({ offset: true }),
-    participantTypes: z.array(z.enum(PARTICIPANT_LEDGER_TYPES)).optional(),
-    groupTypes: z.array(z.enum(GROUP_LEDGER_TYPES)).optional(),
+    participantTypes: z.array(z.nativeEnum(ParticipantCurrencyEntryType)).optional(),
+    groupTypes: z.array(z.nativeEnum(LedgerEntryType)).optional(),
     note: z.string().max(500).optional(),
     dryRun: z.boolean(),
   }),

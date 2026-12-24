@@ -109,6 +109,7 @@ const PARTICIPANT_LEDGER_TYPES: ParticipantLedgerEntryType[] = [
   "BET_LOSS",
   "LUCKYDRAW_WIN",
   "REACTION_REWARD",
+  "WRONG_CHANNEL_TAX",
 ];
 
 const GROUP_LEDGER_TYPES: GroupLedgerEntryType[] = [
@@ -118,12 +119,14 @@ const GROUP_LEDGER_TYPES: GroupLedgerEntryType[] = [
   "CORRECTION",
   "TRANSFER",
   "DONATION",
+  "GOFUNDME_DONATION",
   "SHOP_REDEMPTION",
   "ADJUSTMENT",
   "SUBMISSION_REWARD",
   "BET_WIN",
   "BET_LOSS",
   "LUCKYDRAW_WIN",
+  "REACTION_REWARD",
 ];
 
 function formatNumber(value: number): string {

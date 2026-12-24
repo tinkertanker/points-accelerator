@@ -320,7 +320,8 @@ export type ParticipantLedgerEntryType =
   | "BET_WIN"
   | "BET_LOSS"
   | "LUCKYDRAW_WIN"
-  | "REACTION_REWARD";
+  | "REACTION_REWARD"
+  | "WRONG_CHANNEL_TAX";
 
 export type GroupLedgerEntryType =
   | "MESSAGE_REWARD"
@@ -329,12 +330,14 @@ export type GroupLedgerEntryType =
   | "CORRECTION"
   | "TRANSFER"
   | "DONATION"
+  | "GOFUNDME_DONATION"
   | "SHOP_REDEMPTION"
   | "ADJUSTMENT"
   | "SUBMISSION_REWARD"
   | "BET_WIN"
   | "BET_LOSS"
-  | "LUCKYDRAW_WIN";
+  | "LUCKYDRAW_WIN"
+  | "REACTION_REWARD";
 
 export type ResetParticipantImpact = {
   participantId: string;
