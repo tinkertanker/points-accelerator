@@ -2891,19 +2891,14 @@ export class BotRuntime {
 
     // Resolve every candidate's group in one batched read instead of one query
     // per member. Role order is preserved (highest Discord rawPosition first) so
-    // each member still resolves to their top-priority active awardable group,
-    // matching the previous per-member resolveGroupFromRoleIds behaviour. The
-    // result array is aligned to `candidates`, so we zip by index. A transient
-    // DB error on the shared read degrades to "no eligible members" (matching
-    // the old per-member .catch(() => null)) rather than failing the command —
-    // /buy group, /approve_purchase, and /award currencygroup retry on the next
-    // attempt instead of erroring out.
-    const resolvedGroups = await this.services.groupService
-      .findGroupsFromOrderedRoles(
-        guildId,
-        candidates.map((candidate) => ({ orderedRoleIds: this.getOrderedRoleIds(candidate) })),
-      )
-      .catch(() => new Array<null>(candidates.length).fill(null));
+    // each member still resolves to their top-priority active awardable group.
+    // The result array is aligned to `candidates`, so we zip by index. A failed
+    // read must fail the command: treating it as "no eligible members" made
+    // /award currencygroup silently skip that group.
+    const resolvedGroups = await this.services.groupService.findGroupsFromOrderedRoles(
+      guildId,
+      candidates.map((candidate) => ({ orderedRoleIds: this.getOrderedRoleIds(candidate) })),
+    );
 
     return candidates.filter(
       (_candidate, index) => resolvedGroups[index]?.id === params.groupId,
@@ -4294,7 +4289,7 @@ export class BotRuntime {
               }
               currencyMemberLabel = memberRecord.displayName || targetMember.globalName || targetMember.username;
 
-              ({ participant: currencyParticipant } = await this.resolveActiveParticipant({
+              ({ participant: currencyParticipant } = await this.resolveWalletParticipant({
                 guildId,
                 discordUserId: targetMember.id,
                 discordUsername: targetMember.username,
@@ -4339,7 +4334,7 @@ export class BotRuntime {
               fetched.map(async ({ member }) => {
                 const guildMember = member!;
                 const label = guildMember.displayName || guildMember.user.globalName || guildMember.user.username;
-                const { participant } = await this.resolveActiveParticipant({
+                const { participant } = await this.resolveWalletParticipant({
                   guildId,
                   discordUserId: guildMember.user.id,
                   discordUsername: guildMember.user.username,
