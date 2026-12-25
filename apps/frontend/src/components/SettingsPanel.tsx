@@ -467,7 +467,7 @@ export default function SettingsPanel({
                   </select>
                 </label>
                 <label>
-                  Log channel
+                  Command log channel
                   <select
                     value={settingsDraft.commandLogChannelId ?? ""}
                     onChange={(event) =>
