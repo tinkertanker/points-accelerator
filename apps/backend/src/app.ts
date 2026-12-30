@@ -586,18 +586,13 @@ export function createApp(params: {
     }
   };
 
-  const mcpAdminRequests = new WeakSet<FastifyRequest>();
-  const mcpDispatchTokens = new Set<string>();
-  app.addHook("preHandler", async (request) => {
-    const token = request.headers["x-points-accelerator-mcp-admin"];
-    if (token === undefined) return;
-    if (typeof token !== "string" || !mcpDispatchTokens.delete(token)) {
-      throw new AppError("Invalid internal MCP dispatch.", 403);
-    }
-    if (!request.headers["x-points-accelerator-guild-id"]) {
-      throw new AppError("MCP requests require an expected guild ID.", 400);
-    }
-    await requireAdmin(request);
+  // Admin action routes act as the signed-in administrator: the actor always
+  // comes from the session, never the request body, and admin authority
+  // overrides staff award limits. Admins can already edit capability rows, so
+  // the override grants nothing new; trusting the body let callers attribute
+  // ledger and audit entries to someone else.
+  const adminActorRequests = new WeakSet<FastifyRequest>();
+  const bindActorToSession = (request: FastifyRequest) => {
     const session = sessionFor(request);
     if (request.body && typeof request.body === "object" && !Array.isArray(request.body) && !Buffer.isBuffer(request.body)) {
       request.body = {
@@ -611,8 +606,24 @@ export function createApp(params: {
         approvedByUsername: session.username,
       };
     }
-    // Only a server-authorized administrator can reach explicit override paths.
-    mcpAdminRequests.add(request);
+    adminActorRequests.add(request);
+  };
+  const requireAdminActor = async (request: FastifyRequest) => {
+    await requireAdmin(request);
+    bindActorToSession(request);
+  };
+
+  const mcpDispatchTokens = new Set<string>();
+  app.addHook("preHandler", async (request) => {
+    const token = request.headers["x-points-accelerator-mcp-admin"];
+    if (token === undefined) return;
+    if (typeof token !== "string" || !mcpDispatchTokens.delete(token)) {
+      throw new AppError("Invalid internal MCP dispatch.", 403);
+    }
+    if (!request.headers["x-points-accelerator-guild-id"]) {
+      throw new AppError("MCP requests require an expected guild ID.", 400);
+    }
+    await requireAdminActor(request);
   });
 
   type AccessibleGuild = {
@@ -1559,7 +1570,7 @@ export function createApp(params: {
 
   app.get("/api/listings", { preHandler: requireAdmin }, async (request) => services.listingService.list(guildIdOf(request)));
 
-  app.post("/api/listings", { preHandler: requireAdmin }, async (request) => {
+  app.post("/api/listings", { preHandler: requireAdminActor }, async (request) => {
     const payload = listingSchema.parse(request.body);
     const config = await services.configService.getOrCreate(guildIdOf(request));
     // Validate the same snapshot used to post; a concurrent settings write must
@@ -1594,11 +1605,11 @@ export function createApp(params: {
               }`,
             )
         : undefined,
-      adminAction: mcpAdminRequests.has(request),
+      adminAction: adminActorRequests.has(request),
     });
   });
 
-  app.post("/api/actions/award", { preHandler: requireAdmin }, async (request) => {
+  app.post("/api/actions/award", { preHandler: requireAdminActor }, async (request) => {
     const payload = awardSchema.parse(request.body);
     if (payload.pointsDelta === 0 && payload.currencyDelta === 0) {
       throw new AppError("At least one non-zero points or currency amount is required.", 400);
@@ -1627,7 +1638,7 @@ export function createApp(params: {
           pointsDelta: payload.pointsDelta,
           currencyDelta: 0,
           description: payload.description,
-          systemAction: mcpAdminRequests.has(request),
+          systemAction: adminActorRequests.has(request),
           executor: tx,
         });
       }
@@ -1639,7 +1650,7 @@ export function createApp(params: {
           targetParticipantIds: [payload.targetParticipantId],
           currencyDelta: payload.currencyDelta,
           description: payload.description,
-          systemAction: mcpAdminRequests.has(request),
+          systemAction: adminActorRequests.has(request),
           executor: tx,
         });
       }
@@ -1654,7 +1665,7 @@ export function createApp(params: {
     };
   });
 
-  app.post("/api/actions/pay", { preHandler: requireAdmin }, async (request) => {
+  app.post("/api/actions/pay", { preHandler: requireAdminActor }, async (request) => {
     const payload = paySchema.parse(request.body);
     return services.participantCurrencyService.transferCurrency({
       guildId: guildIdOf(request),
@@ -1670,7 +1681,7 @@ export function createApp(params: {
     });
   });
 
-  app.post("/api/actions/donate", { preHandler: requireAdmin }, async (request) => {
+  app.post("/api/actions/donate", { preHandler: requireAdminActor }, async (request) => {
     const payload = donateSchema.parse(request.body);
     const settings = await services.configService.getOrCreate(guildIdOf(request));
     return services.economyService.donateParticipantCurrencyToGroupPoints({
@@ -1688,7 +1699,7 @@ export function createApp(params: {
     });
   });
 
-  app.post("/api/actions/redeem", { preHandler: requireAdmin }, async (request) => {
+  app.post("/api/actions/redeem", { preHandler: requireAdminActor }, async (request) => {
     const payload = redeemSchema.parse(request.body);
     let groupMemberCount: number | undefined;
     if (payload.purchaseMode === "GROUP") {
@@ -1723,7 +1734,7 @@ export function createApp(params: {
     });
   });
 
-  app.post("/api/actions/approve-group-purchase", { preHandler: requireAdmin }, async (request) => {
+  app.post("/api/actions/approve-group-purchase", { preHandler: requireAdminActor }, async (request) => {
     const payload = approveGroupPurchaseSchema.parse(request.body);
     const redemption = await services.shopService.getRedemption(guildIdOf(request), payload.redemptionId);
     if (!redemption) {

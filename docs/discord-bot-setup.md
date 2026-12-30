@@ -60,7 +60,7 @@ After deployment:
 2. Follow the dashboard walkthrough shown in the control room.
 3. Create role capability rules for admin and alumni roles, and mark trusted staff roles with `canManageDashboard`.
 4. Map each student group role to a group entry.
-5. Set listing, redemption, and log channels.
+5. Set the listing and redemption channels, and a command log channel if you want every slash command and its result posted there.
 6. Add shop items if you want the shop available on day one.
 7. Use the **Fulfilment** tab after test purchases so staff can mark handovers complete.
 8. Review `Bet win chance (%)` in the dashboard to set the desired win probability for test users. The default is `50`.

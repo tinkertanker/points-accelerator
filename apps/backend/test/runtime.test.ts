@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { BotRuntime } from "../src/bot/runtime.js";
 import { loadEnv } from "../src/config/env.js";
+import { AppError } from "../src/utils/app-error.js";
 
 function createRuntimeFixture() {
   const env = loadEnv({
@@ -1589,6 +1590,66 @@ describe("bot runtime", () => {
       }),
     ).rejects.toThrow("connection reset");
     expect(services.participantCurrencyService.awardParticipants).not.toHaveBeenCalled();
+  });
+
+  describe("command log channel", () => {
+    function setupCommandLog(logChannelId: string | null, channelGuildId = "guild-test") {
+      const fixture = createRuntimeFixture();
+      Object.assign(fixture.config, { commandLogChannelId: logChannelId });
+      const send = vi.fn().mockResolvedValue(undefined);
+      const fetch = vi.fn().mockResolvedValue({ guildId: channelGuildId, isTextBased: () => true, send });
+      (fixture.runtime as any).client = { channels: { fetch } };
+      const interaction = {
+        guildId: "guild-test",
+        channelId: "ch-general",
+        user: { id: "staff-1" },
+        toString: () => "/award points targets:`gryff` amount:5",
+      };
+      const log = (error: unknown) => (fixture.runtime as any).postCommandLog(interaction, error);
+      const logWith = (custom: object, error: unknown) => (fixture.runtime as any).postCommandLog(custom, error);
+      return { log, logWith, send, fetch };
+    }
+
+    it("posts each command and its failure without pinging anyone", async () => {
+      const { log, send } = setupCommandLog("ch-log");
+
+      await log(null);
+      await log(new AppError("You cannot award that much."));
+
+      expect(send.mock.calls.map(([message]) => message)).toEqual([
+        { content: "<@staff-1> used `/award points targets:'gryff' amount:5` in <#ch-general>", allowedMentions: { parse: [] } },
+        {
+          content: "<@staff-1> used `/award points targets:'gryff' amount:5` in <#ch-general> (failed: You cannot award that much.)",
+          allowedMentions: { parse: [] },
+        },
+      ]);
+    });
+
+    it("keeps the failure note when a long command has to be shortened", async () => {
+      const fixture = setupCommandLog("ch-log");
+      const interaction = {
+        guildId: "guild-test",
+        channelId: "ch-general",
+        user: { id: "staff-1" },
+        toString: () => `/award points reason:${"x".repeat(2100)}`,
+      };
+
+      await fixture.logWith(interaction, new AppError("You cannot award that much."));
+
+      const content: string = fixture.send.mock.calls[0]![0].content;
+      expect(content.length).toBeLessThanOrEqual(2000);
+      expect(content.endsWith("in <#ch-general> (failed: You cannot award that much.)")).toBe(true);
+    });
+
+    it("stays silent when no log channel is set or it belongs to another server", async () => {
+      const unset = setupCommandLog(null);
+      await unset.log(null);
+      expect(unset.fetch).not.toHaveBeenCalled();
+
+      const foreign = setupCommandLog("ch-log", "guild-other");
+      await foreign.log(null);
+      expect(foreign.send).not.toHaveBeenCalled();
+    });
   });
 
   describe("/award currency for a member without a group", () => {

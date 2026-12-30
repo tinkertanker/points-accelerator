@@ -128,32 +128,27 @@ describe("points accelerator API", () => {
     expect(await ctx.prisma.auditLog.count({ where: { action: "listing.created" } })).toBe(2);
   });
 
-  it("checks the seller's permission before posting a listing to Discord", async () => {
-    await ctx.services.configService.update("guild-test", { listingChannelId: "local-channel" });
-    const channels = [{ id: "local-channel", name: "market" }];
-    vi.mocked(botRuntime.getTextChannels).mockResolvedValueOnce(channels).mockResolvedValueOnce(channels);
-    vi.mocked(botRuntime.postListing).mockResolvedValueOnce({ channelId: "local-channel", messageId: "message-1" });
-    const createListing = (actorRoleIds: string[]) =>
-      ctx.app.inject({
-        method: "POST",
-        url: "/api/listings",
-        headers: { "x-admin-token": ctx.env.ADMIN_TOKEN },
-        payload: { actorUserId: "seller-1", actorRoleIds, title: "Sticker", description: "Limited run", quantity: 3 },
+  it("checks a seller's permission before posting their listing to Discord", async () => {
+    await ctx.services.configService.getOrCreate("guild-test");
+    const post = vi.fn().mockResolvedValue({ channelId: "local-channel", messageId: "message-1" });
+    const createListing = (roleIds: string[]) =>
+      ctx.services.listingService.create({
+        guildId: "guild-test",
+        actor: { userId: "seller-1", username: "Seller", roleIds },
+        title: "Sticker",
+        description: "Limited run",
+        channelId: "local-channel",
+        post,
       });
 
-    const rejected = await createListing([]);
-
-    expect(rejected.statusCode).toBe(403);
-    expect(botRuntime.postListing).not.toHaveBeenCalled();
+    await expect(createListing([])).rejects.toThrow(/Merchant/);
+    expect(post).not.toHaveBeenCalled();
 
     await ctx.prisma.discordRoleCapability.create({
       data: { guildId: "guild-test", roleId: "seller-role", roleName: "Seller", canSell: true },
     });
-    const accepted = await createListing(["seller-role"]);
-
-    expect(accepted.statusCode).toBe(200);
-    expect(botRuntime.postListing).toHaveBeenCalledOnce();
-    expect(accepted.json()).toMatchObject({ channelId: "local-channel", messageId: "message-1" });
+    await expect(createListing(["seller-role"])).resolves.toMatchObject({ channelId: "local-channel", messageId: "message-1" });
+    expect(post).toHaveBeenCalledOnce();
   });
 
   it("creates settings, groups, and awards with leaderboard output", async () => {
@@ -689,27 +684,7 @@ describe("points accelerator API", () => {
     expect(groups.map((group) => group.roleId)).toEqual(["role-a", "role-b"]);
   });
 
-  it("rejects awards above the configured role cap", async () => {
-    await ctx.app.inject({
-      method: "PUT",
-      url: "/api/capabilities",
-      headers: { "x-admin-token": ctx.env.ADMIN_TOKEN },
-      payload: [
-        {
-          roleId: "role-mentor",
-          roleName: "Mentor",
-          canManageDashboard: false,
-          canAward: true,
-          maxAward: 10,
-          canDeduct: false,
-          canMultiAward: false,
-          canSell: false,
-          canReceiveAwards: true,
-          isGroupRole: false,
-        },
-      ],
-    });
-
+  it("attributes API actions to the signed-in administrator, not the request body", async () => {
     const groupResponse = await ctx.app.inject({
       method: "POST",
       url: "/api/groups",
@@ -730,41 +705,22 @@ describe("points accelerator API", () => {
       url: "/api/actions/award",
       headers: { "x-admin-token": ctx.env.ADMIN_TOKEN },
       payload: {
-        actorUserId: "mentor-1",
-        actorUsername: "Mentor",
-        actorRoleIds: ["role-mentor"],
+        actorUserId: "someone-else",
+        actorUsername: "Someone Else",
+        actorRoleIds: ["role-they-do-not-hold"],
         targetGroupIds: [group.id],
         pointsDelta: 50,
         currencyDelta: 0,
-        description: "Too much",
+        description: "Forged actor",
       },
     });
 
-    expect(awardResponse.statusCode).toBe(403);
-    expect(awardResponse.json()).toMatchObject({ message: expect.stringMatching(/at most 10/i) });
+    expect(awardResponse.statusCode).toBe(200);
+    const entry = await ctx.prisma.ledgerEntry.findFirstOrThrow({ where: { description: "Forged actor" } });
+    expect(entry).toMatchObject({ createdByUserId: "test-admin", createdByUsername: "Test Admin" });
   });
 
   it("rolls back mixed awards when one leg fails", async () => {
-    await ctx.app.inject({
-      method: "PUT",
-      url: "/api/capabilities",
-      headers: { "x-admin-token": ctx.env.ADMIN_TOKEN },
-      payload: [
-        {
-          roleId: "role-mentor",
-          roleName: "Mentor",
-          canManageDashboard: false,
-          canAward: true,
-          maxAward: 5,
-          canDeduct: true,
-          canMultiAward: false,
-          canSell: false,
-          canReceiveAwards: true,
-          isGroupRole: false,
-        },
-      ],
-    });
-
     const groupResponse = await ctx.app.inject({
       method: "POST",
       url: "/api/groups",
@@ -791,18 +747,17 @@ describe("points accelerator API", () => {
       url: "/api/actions/award",
       headers: { "x-admin-token": ctx.env.ADMIN_TOKEN },
       payload: {
-        actorUserId: "mentor-1",
-        actorUsername: "Mentor",
-        actorRoleIds: ["role-mentor"],
+        actorRoleIds: [],
         targetGroupIds: [group.id],
         targetParticipantId: participant.id,
         pointsDelta: 4,
-        currencyDelta: 6,
+        currencyDelta: -6,
         description: "Should fail atomically",
       },
     });
 
-    expect(response.statusCode).toBe(403);
+    // The wallet is empty, so the currency leg fails after the points leg ran.
+    expect(response.statusCode).toBe(409);
 
     const leaderboardResponse = await ctx.app.inject({
       method: "GET",

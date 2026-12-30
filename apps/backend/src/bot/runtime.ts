@@ -558,6 +558,7 @@ export class BotRuntime {
 
       try {
         await this.handleCommand(interaction);
+        void this.postCommandLog(interaction, null);
       } catch (error) {
         console.error("Command handling failed", error);
         const message = error instanceof AppError ? error.message : "Unexpected command error.";
@@ -570,6 +571,7 @@ export class BotRuntime {
         } catch (replyError) {
           console.error("Failed to send interaction error response", replyError);
         }
+        void this.postCommandLog(interaction, error);
       }
     });
 
@@ -908,7 +910,7 @@ export class BotRuntime {
     return eligibleMembers.map((member) => member.user.id);
   }
 
-  private async resolveListingChannel(guildId: string, channelId: string): Promise<GuildTextBasedChannel | null> {
+  private async resolveGuildTextChannel(guildId: string, channelId: string): Promise<GuildTextBasedChannel | null> {
     if (!this.client) {
       return null;
     }
@@ -921,9 +923,38 @@ export class BotRuntime {
     return channel as GuildTextBasedChannel;
   }
 
+  /**
+   * Mirrors a slash command, and whether it failed, to the guild's configured
+   * log channel. Runs after the reply and never fails the command.
+   */
+  private async postCommandLog(interaction: ChatInputCommandInteraction, error: unknown) {
+    try {
+      const guildId = interaction.guildId;
+      if (!guildId) return;
+      const config = await this.services.configService.getOrCreate(guildId);
+      if (!config.commandLogChannelId) return;
+      const channel = await this.resolveGuildTextChannel(guildId, config.commandLogChannelId);
+      if (!channel) return;
+      const outcome = error === null ? "" : ` (failed: ${error instanceof AppError ? error.message : "unexpected error"})`;
+      const prefix = `<@${interaction.user.id}> used \``;
+      const suffix = `\` in <#${interaction.channelId}>${outcome}`.slice(0, 1000);
+      // Options can be long (a reason can exceed 2000 characters); shorten the
+      // command, not the outcome, to fit Discord's message limit.
+      let command = interaction.toString().replace(/`/g, "'");
+      const room = 2000 - prefix.length - suffix.length;
+      if (command.length > room) command = `${command.slice(0, room - 1)}…`;
+      await channel.send({
+        content: `${prefix}${command}${suffix}`,
+        allowedMentions: { parse: [] },
+      });
+    } catch (logError) {
+      console.error("Failed to post command log", logError);
+    }
+  }
+
   public async postListing(guildId: string, channelId: string, content: string): Promise<{ channelId: string; messageId: string } | null> {
     // Verify the actual fetched destination, not just a previously validated setting.
-    const channel = await this.resolveListingChannel(guildId, channelId);
+    const channel = await this.resolveGuildTextChannel(guildId, channelId);
     if (!channel) {
       return null;
     }
@@ -4481,7 +4512,7 @@ export class BotRuntime {
       case "sell": {
         const config = await this.services.configService.getOrCreate(guildId);
         const channelId = config.listingChannelId;
-        if (channelId && !(await this.resolveListingChannel(guildId, channelId))) {
+        if (channelId && !(await this.resolveGuildTextChannel(guildId, channelId))) {
           throw new AppError("A configured channel is not a text channel in this guild.", 404);
         }
         const title = interaction.options.getString("title", true);
