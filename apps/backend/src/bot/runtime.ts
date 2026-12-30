@@ -560,7 +560,6 @@ export class BotRuntime {
         await this.handleCommand(interaction);
         void this.postCommandLog(interaction, null);
       } catch (error) {
-        void this.postCommandLog(interaction, error);
         console.error("Command handling failed", error);
         const message = error instanceof AppError ? error.message : "Unexpected command error.";
         try {
@@ -572,6 +571,7 @@ export class BotRuntime {
         } catch (replyError) {
           console.error("Failed to send interaction error response", replyError);
         }
+        void this.postCommandLog(interaction, error);
       }
     });
 
@@ -935,10 +935,16 @@ export class BotRuntime {
       if (!config.commandLogChannelId) return;
       const channel = await this.resolveGuildTextChannel(guildId, config.commandLogChannelId);
       if (!channel) return;
-      const command = interaction.toString().replace(/`/g, "'");
       const outcome = error === null ? "" : ` (failed: ${error instanceof AppError ? error.message : "unexpected error"})`;
+      const prefix = `<@${interaction.user.id}> used \``;
+      const suffix = `\` in <#${interaction.channelId}>${outcome}`.slice(0, 1000);
+      // Options can be long (a reason can exceed 2000 characters); shorten the
+      // command, not the outcome, to fit Discord's message limit.
+      let command = interaction.toString().replace(/`/g, "'");
+      const room = 2000 - prefix.length - suffix.length;
+      if (command.length > room) command = `${command.slice(0, room - 1)}…`;
       await channel.send({
-        content: `<@${interaction.user.id}> used \`${command}\` in <#${interaction.channelId}>${outcome}`.slice(0, 2000),
+        content: `${prefix}${command}${suffix}`,
         allowedMentions: { parse: [] },
       });
     } catch (logError) {

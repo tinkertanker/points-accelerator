@@ -1606,7 +1606,8 @@ describe("bot runtime", () => {
         toString: () => "/award points targets:`gryff` amount:5",
       };
       const log = (error: unknown) => (fixture.runtime as any).postCommandLog(interaction, error);
-      return { log, send, fetch };
+      const logWith = (custom: object, error: unknown) => (fixture.runtime as any).postCommandLog(custom, error);
+      return { log, logWith, send, fetch };
     }
 
     it("posts each command and its failure without pinging anyone", async () => {
@@ -1622,6 +1623,22 @@ describe("bot runtime", () => {
           allowedMentions: { parse: [] },
         },
       ]);
+    });
+
+    it("keeps the failure note when a long command has to be shortened", async () => {
+      const fixture = setupCommandLog("ch-log");
+      const interaction = {
+        guildId: "guild-test",
+        channelId: "ch-general",
+        user: { id: "staff-1" },
+        toString: () => `/award points reason:${"x".repeat(2100)}`,
+      };
+
+      await fixture.logWith(interaction, new AppError("You cannot award that much."));
+
+      const content: string = fixture.send.mock.calls[0]![0].content;
+      expect(content.length).toBeLessThanOrEqual(2000);
+      expect(content.endsWith("in <#ch-general> (failed: You cannot award that much.)")).toBe(true);
     });
 
     it("stays silent when no log channel is set or it belongs to another server", async () => {
